@@ -1,0 +1,3 @@
+- insert:
+    - id: blockbench-new
+      name: '@local/blockbench-new'

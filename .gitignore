@@ -1,0 +1,10 @@
+node_modules/
+*.tgz
+.review/
+/Blockbench-new-*.zip
+/Trial-*.animations.json
+/Trial-*.gecko_geometry.json
+*.bbmodel
+.env
+.env.*
+!.env.example

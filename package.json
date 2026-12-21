@@ -1,0 +1,55 @@
+{
+  "name": "@local/blockbench-new",
+  "version": "1.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Blockbench MCP-NEW · 多智能体建模与动画",
+  "engines": {
+    "node": ">=22",
+    "dsh": "^0.3.0-rc.2"
+  },
+  "exports": {
+    ".": "./dsh-plugin/index.js",
+    "./client": "./dsh-plugin/client.js",
+    "./locale/*.json": "./dsh-plugin/locale/*.json",
+    "./icon": "./dsh-plugin/icon.svg"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./dsh-plugin/cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": ["@deepseek-ai/dsh-client-ui-slots", "@deepseek-ai/dsh-client-connection", "@deepseek-ai/dsh-client-locale"]
+    }
+  },
+  "bin": {
+    "blockbench-mcp-new": "./mcp.js"
+  },
+  "files": [
+    "core",
+    "desktop",
+    "dist",
+    "dsh-plugin",
+    "mcp.js",
+    "scripts",
+    "test",
+    "preview.png",
+    "batch.png",
+    "revised.png"
+  ],
+  "scripts": {
+    "build": "esbuild desktop/plugin.js --bundle --legal-comments=inline --target=chrome120 --outfile=dist/blockbench_new.js",
+    "test": "npm run build && node --test"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "ajv": "^8.17.1",
+    "polygon-clipping": "0.15.7"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "three": "0.187.0"
+  }
+}

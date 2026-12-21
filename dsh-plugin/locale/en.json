@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Blockbench New",
+    "description": "Open Blockbench MCP in the sidebar to switch projects and preview three views. Agents can model, paint textures, animate, and check geometry. Each agent has its own project bindings and recovery queue."
+  }
+}

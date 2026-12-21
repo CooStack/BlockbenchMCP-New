@@ -1,0 +1,154 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { mkdtempSync, writeFileSync, unlinkSync, rmdirSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { apply, bindAgentTools } from '../index.js'
+import { initialTools, instructions } from '../../core/agent.js'
+
+function createContext() {
+  const tools = new Map()
+
+  return {
+    tools,
+    context: {
+      get(key) { return this[key] },
+      tools: {
+        guard(fn) {
+          this.check = fn
+          return () => { delete this.check }
+        },
+        register(definition) {
+          assert.equal(tools.has(definition.name), false)
+          tools.set(definition.name, definition)
+          return () => tools.delete(definition.name)
+        },
+      },
+    },
+  }
+}
+
+test('侧栏注册共享 API 的精确 POST 路由，校验请求并返回对应回执', async () => {
+  let route
+  const fetch = { register(value) { route = value } }
+  apply({ inject(keys, setup) { setup({ connection: { fetch } }) }, agents: { list: () => [] }, effect() {}, on() {} })
+  assert.equal(route.path, '/api/blockbench-mcp')
+  assert.deepEqual(route.methods, ['POST'])
+  const call = body => route.fetch(new Request(`http://localhost${route.path}`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  }))
+  assert.equal((await call({})).status, 400)
+  for (const method of ['focus', 'preview', 'edit']) {
+    const response = await call({ type: 'client-request', rpcId: 'test', method: 'blockbench-mcp', payload: { method } })
+    const body = await response.json()
+    assert.equal(body.type, 'server-response')
+    assert.equal(body.rpcId, 'test')
+    assert.equal(body.result.error.code, 'invalid')
+  }
+})
+
+test('新会话直接展示建模工具，引导和写入限制随作用域释放', t => {
+  const {context,tools}=createContext()
+  const root=mkdtempSync(join(tmpdir(),'bb-guard-'))
+  const script=join(root,'build.py')
+  writeFileSync(script,`print('build docs')`,{flag:'wx'})
+  t.after(()=>{unlinkSync(script);rmdirSync(root)})
+  const bindings=bindAgentTools(context,{tools:initialTools,workspace:()=>root},{})
+  assert.equal(tools.get('bb_create').guidance.text,instructions)
+  assert.ok(tools.has('bb_edit') && tools.has('bb_motion') && tools.has('bb_call'))
+  const check=(name,args)=>context.tools.check({name,arguments:args})
+  assert.match(check('edit',{file_path:'existing.BBMODEL'}),/bb_edit/)
+  assert.match(check('apply_patch',{input:'*** Begin Patch\n*** Add File: a.bbmodel\n+{}\n*** End Patch'}),/bb_edit/)
+  assert.match(check('write',{file_path:'make.py',content:`Path('draft.bbmodel').write_text(data)`}),/bb_edit/)
+  assert.match(check('pwsh',{command:`Set-Content -Path 'output.bbmodel' -Value $data`}),/bb_edit/)
+  assert.equal(check('pwsh',{command:'python build.py'}),undefined)
+  writeFileSync(script,`with open('result.bbmodel', 'w') as out: pass`)
+  assert.match(check('pwsh',{command:'python build.py'}),/bb_edit/)
+  assert.match(check('bash',{command:`python3 "./build.py" --test`}),/bb_edit/)
+  assert.equal(check('pwsh',{command:'Get-Item a.bbmodel'}),undefined)
+  assert.equal(check('bb_export',{path:'draft.bbmodel'}),undefined)
+  bindings.close()
+  assert.equal(context.tools.check,undefined)
+})
+
+test('each agent receives only its manager tools and its own calls', async () => {
+  const first = createContext()
+  const second = createContext()
+  const calls = []
+  const firstManager = {
+    tools: () => [{ name: 'bb_project_info', description: 'Read project A', inputSchema: { type: 'object' } }],
+    async call(name, args) {
+      calls.push(['first', name, args])
+      return { content: [{ type: 'text', text: 'Project A' }] }
+    },
+  }
+  const secondManager = {
+    tools: () => [{ name: 'bb_project_info', description: 'Read project B', inputSchema: { type: 'object' } }],
+    async call(name, args) {
+      calls.push(['second', name, args])
+      return { content: [{ type: 'text', text: 'Project B' }] }
+    },
+  }
+  const attachments = { saveImage: async () => ({ attachmentId: 'image-1' }) }
+  const firstBindings = bindAgentTools(first.context, firstManager, attachments)
+  const secondBindings = bindAgentTools(second.context, secondManager, attachments)
+
+  const result = await first.tools.get('bb_project_info').execute({ project: 'A' })
+  assert.equal(result[0].text, 'Project A')
+  assert.deepEqual(calls, [['first', 'bb_project_info', { project: 'A' }]])
+  assert.equal(second.tools.has('bb_project_info'), true)
+
+  firstBindings.close()
+  assert.equal(first.tools.size, 0)
+  assert.equal(second.tools.size, 1)
+  secondBindings.close()
+})
+
+test('tool changes replace only changed schemas and remove unavailable tools', () => {
+  const scoped = createContext()
+  let currentTools = [
+    { name: 'bb_create_project', description: 'Create project', inputSchema: { type: 'object', properties: { format: { type: 'string' } } } },
+    { name: 'bb_project_info', description: 'Read project', inputSchema: { type: 'object' } },
+  ]
+  const manager = { tools: () => currentTools, call: async () => ({ content: [] }) }
+  const bindings = bindAgentTools(scoped.context, manager, { saveImage: async () => ({}) })
+  const unchanged = scoped.tools.get('bb_create_project')
+
+  currentTools = [
+    { name: 'bb_create_project', description: 'Create project', inputSchema: { type: 'object', properties: { format: { type: 'string' }, name: { type: 'string' } } } },
+  ]
+  bindings.sync()
+
+  assert.notEqual(scoped.tools.get('bb_create_project'), unchanged)
+  assert.equal(scoped.tools.has('bb_project_info'), false)
+  bindings.close()
+})
+
+test('image results become durable DSH image blocks', async () => {
+  const scoped = createContext()
+  let saved
+  const manager = {
+    tools: () => [{ name: 'bb_capture', description: 'Capture a view', inputSchema: { type: 'object' } }],
+    async call() {
+      return { content: [{ type: 'image', data: Buffer.from('png').toString('base64'), mimeType: 'image/png' }] }
+    },
+  }
+  const attachments = {
+    async saveImage(input) {
+      saved = input
+      return { attachmentId: 'capture-1', mediaType: input.mediaType, bytes: input.data.length, width: 1, height: 1 }
+    },
+  }
+  const bindings = bindAgentTools(scoped.context, manager, attachments)
+  const tool = scoped.tools.get('bb_capture')
+  const result = await tool.execute({})
+
+  assert.equal(saved.mediaType, 'image/png')
+  assert.equal(saved.data.toString(), 'png')
+  assert.deepEqual(result[0], {
+    type: 'image',
+    attachment: { attachmentId: 'capture-1', mediaType: 'image/png', bytes: 3, width: 1, height: 1 },
+  })
+  assert.deepEqual(tool.output.render({}, result), result)
+  bindings.close()
+})
