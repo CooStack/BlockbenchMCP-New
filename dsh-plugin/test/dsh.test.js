@@ -4,7 +4,9 @@ import { mkdtempSync, writeFileSync, unlinkSync, rmdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { apply, bindAgentTools } from '../index.js'
+import { projectRpc } from '../projects.js'
 import { initialTools, instructions } from '../../core/agent.js'
+import guardCases from './guard-cases.json' with { type: 'json' }
 
 function createContext() {
   const tools = new Map()
@@ -47,6 +49,49 @@ test('侧栏注册共享 API 的精确 POST 路由，校验请求并返回对应
   }
 })
 
+test('模型、第一人称和第三人称沿用同一预览接口，每次只传一个有效视角标记', async () => {
+  const calls = []
+  const transport = async request => {
+    calls.push(request)
+    if (request.op === 'preview') return { project: request.args.project, image: 'png-data' }
+    return { projects: [], current: null }
+  }
+  const signal = new AbortController().signal
+  const project = 'model-1'
+  const preview = flags => projectRpc('preview', { project, ...flags }, signal, transport)
+  for (const flags of [{}, { thirdPerson: true }, { firstPerson: true, thirdPerson: false }, { firstPerson: false, thirdPerson: false }]) {
+    assert.deepEqual(await preview(flags), { ok: true, value: 'png-data' })
+  }
+  assert.equal((await preview({ firstPerson: true, thirdPerson: true })).error.code, 'invalid')
+  assert.deepEqual(calls.map(item => item.args), [
+    { project }, { project, thirdPerson: true }, { project, firstPerson: true }, { project },
+  ])
+  assert.ok(calls.every(item => item.op === 'preview' && item.owner === 'dsh:sidebar'))
+})
+
+test('第三人称预览拒绝已切走的工程回图和空图', async () => {
+  const payload = { project: 'current', thirdPerson: true }
+  for (const response of [{ project: 'previous', image: 'old' }, { project: 'current' }]) {
+    const result = await projectRpc('preview', payload, new AbortController().signal, async () => response)
+    assert.equal(result.error.code, 'previewFailed')
+  }
+})
+
+test('工程列表只保留 true 的映射臂能力标记', async () => {
+  const transport = async () => ({
+    projects: [
+      { uuid: 'mapped', name: 'Mapped', format: 'geckolib_model', count: 2, revision: '1', firstPerson: true },
+      { uuid: 'plain', name: 'Plain', format: 'free', count: 1, revision: '2', firstPerson: false },
+    ],
+    current: 'mapped',
+  })
+  const result = await projectRpc('list', {}, new AbortController().signal, transport)
+  assert.deepEqual(result.value.projects, [
+    { uuid: 'mapped', name: 'Mapped', format: 'geckolib_model', count: 2, revision: '1', firstPerson: true },
+    { uuid: 'plain', name: 'Plain', format: 'free', count: 1, revision: '2' },
+  ])
+})
+
 test('新会话直接展示建模工具，引导和写入限制随作用域释放', t => {
   const {context,tools}=createContext()
   const root=mkdtempSync(join(tmpdir(),'bb-guard-'))
@@ -55,6 +100,7 @@ test('新会话直接展示建模工具，引导和写入限制随作用域释�
   t.after(()=>{unlinkSync(script);rmdirSync(root)})
   const bindings=bindAgentTools(context,{tools:initialTools,workspace:()=>root},{})
   assert.equal(tools.get('bb_create').guidance.text,instructions)
+  assert.match(instructions,/可动实体.*轴心.*约束优先.*constraint.*bb_call.*复制轴.*IK.*controller.*position.*bb_render\(rig:true\)/)
   assert.ok(tools.has('bb_edit') && tools.has('bb_motion') && tools.has('bb_call'))
   const check=(name,args)=>context.tools.check({name,arguments:args})
   assert.match(check('edit',{file_path:'existing.BBMODEL'}),/bb_edit/)
@@ -66,6 +112,12 @@ test('新会话直接展示建模工具，引导和写入限制随作用域释�
   assert.match(check('pwsh',{command:'python build.py'}),/bb_edit/)
   assert.match(check('bash',{command:`python3 "./build.py" --test`}),/bb_edit/)
   assert.equal(check('pwsh',{command:'Get-Item a.bbmodel'}),undefined)
+  for (const command of guardCases.allow) assert.equal(check('pwsh',{command}), undefined, command)
+  for (const command of guardCases.deny) assert.match(check('pwsh',{command}), /bb_edit/, command)
+  const model = 'input.bbmodel'
+  assert.equal(check('apply_patch',{input:guardCases.patch}),undefined)
+  assert.match(check('apply_patch',{input:guardCases.patch.replace('report.txt',model)}),/bb_edit/)
+  assert.match(check('apply_patch',{input:`*** Begin Patch\n*** Update File: src.js\n*** Move to: ${model}\n*** End Patch`}),/bb_edit/)
   assert.equal(check('bb_export',{path:'draft.bbmodel'}),undefined)
   bindings.close()
   assert.equal(context.tools.check,undefined)
@@ -150,5 +202,25 @@ test('image results become durable DSH image blocks', async () => {
     attachment: { attachmentId: 'capture-1', mediaType: 'image/png', bytes: 3, width: 1, height: 1 },
   })
   assert.deepEqual(tool.output.render({}, result), result)
+  bindings.close()
+})
+
+test('图片保存失败保留成功回执和其他图片，不重新写入', async () => {
+  const scoped = createContext()
+  const text = {type:'text',text:'已更新动画\nproject=p revision=7'}
+  const image = {type:'image', data:'AA==', mimeType:'image/png'}
+  let calls=0, saves=0
+  const manager = {
+    tools:()=>[{name:'bb_motion',inputSchema:{type:'object'}}],
+    async call(){calls++; return {content:[text,image,image]}},
+  }
+  const bindings=bindAgentTools(scoped.context,manager,{
+    async saveImage(){if (++saves===1) throw Error('磁盘不足'); return {attachmentId:'ok'}},
+  })
+  const [receipt,warning,other]=await scoped.tools.get('bb_motion').execute({})
+  assert.deepEqual(receipt,text)
+  assert.match(warning.text,/磁盘不足.*不要重复写入.*bb_render/)
+  assert.equal(other.attachment.attachmentId,'ok')
+  assert.equal(calls,1)
   bindings.close()
 })

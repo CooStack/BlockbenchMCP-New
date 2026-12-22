@@ -1,3 +1,8 @@
+import { mappingKey, resolveMapping } from './first-person.js'
+import { mappingCode } from './first-person-code.js'
+import { mappingHelp, mappingCodecs } from './mapping-help.js'
+import { rigReport } from './rig-report.js'
+
 function formatOf(id) {
   if (!Object.hasOwn(Formats, id)) throw Error(`未知格式 ${id}，format 可选 ${Object.keys(Formats).join('、')}`)
   return Formats[id]
@@ -87,12 +92,16 @@ function inspect(project, {section='summary',offset=0,limit=20,filter=''}={}) {
     const matches = s => s.toLowerCase().includes(filter.toLowerCase())
     const add = (name, line) => { if (matches(name)) entries.push(line) }
     if (section==='codecs') {
+      if (project.format?.animation_codec?.compileFile) add('animations','animations · 游戏动画（GeckoLib/基岩导出时自动烘焙 IK 与约束）')
+      if (project.format?.id==='geckolib_model') add('gecko_geometry','gecko_geometry · GeckoLib 几何')
+      if (project[mappingKey]) for (const id of mappingCodecs) add(id,`${id} · 同一双视角类 · 1.21.1 NeoForge Mojmap GeckoLib 4.8.4`)
       for (const [id, codec] of Object.entries(Codecs)) {
         if (codec.compile && (id==='project' || codec===project.format.codec || (codec.export_action && Condition(codec.export_action.condition)))) add(id,id)
       }
     } else if (section==='animations') {
       for (const clip of project.animations || []) {
-        add(clip.name, `${clip.name} ${clip.uuid} ${clip.length}s ${clip.loop}`)
+        const status = project.format.bone_rig ? ` · ${rigReport(project,clip).text}` : ''
+        add(clip.name, `${clip.name} ${clip.uuid} ${clip.length}s ${clip.loop}${status}`)
         for (const track of Object.values(clip.animators)) {
           for (const key of track.keyframes || []) {
             const label = `${clip.name}/${track.name}/${key.channel}`
@@ -127,22 +136,25 @@ function inspect(project, {section='summary',offset=0,limit=20,filter=''}={}) {
   }
   const names = items => items.slice(0, 24).map(x => x.name).join(', ') + (items.length > 24 ? ' …' : '')
   const lines = [`${project.name} · ${project.format.id} · ${project.texture_width}×${project.texture_height}`]
+  if (project[mappingKey]) lines.push('第一、第三人称共用绑定 · first_person / third_person 的 op:"show" 查配置，op:"code" 取同一份代码。玩家层接入查 bb_catalog(name="third_person")')
   for (const [label, items] of [['组', project.groups], ['元素', project.elements], ['贴图', project.textures], ['动画', project.animations]]) {
     if (items?.length) lines.push(`${label} ${items.length} · ${names(items)}`)
   }
+  if (project.format.bone_rig && project.format.animation_mode) lines.push(rigReport(project).text)
   return lines.join('\n')
 }
 
 function list(records) {
-  const projects = ModelProject.all.map(({ uuid, name, format, elements }) => ({ uuid, name, format: format.id, count:elements.length, revision:records[uuid]?.version }))
+  const projects = ModelProject.all.map(({ uuid, name, format, elements, [mappingKey]:mapping }) => ({ uuid, name, format: format.id, count:elements.length, revision:records[uuid]?.version, ...(mapping && format.id==='geckolib_model' && {firstPerson:true}) }))
   const formats = Object.keys(Formats)
-  const rows = projects.map(p => `${p.uuid} ${p.name} (${p.format})${p.uuid===Project?.uuid?' [当前]':''}`)
+  const rows = projects.map(p => `${p.uuid} ${p.name} (${p.format})${p.uuid===Project?.uuid?' [当前]':''}${p.firstPerson?' [第一、第三人称]':''}`)
   const hidden=Boolean(globalThis.document?.hidden)
   return { projects, current: Project?.uuid ?? null, hidden, formats, text: `${rows.join('\n') || '暂无打开的工程'}\n可用格式 ${formats.join(', ')}` }
 }
 
 function exportFile(codec = 'project') {
   if (codec === 'project') return snapshot()
+  if (mappingCodecs.includes(codec)) return mappingCode(resolveMapping())
   if(codec==='animations') {
     const data=Project.format.animation_codec?.compileFile?.(Project.animations)
     if(!data)throw Error(`${Project.format.id} 无法导出 codec=animations`)
@@ -166,12 +178,26 @@ function exportFile(codec = 'project') {
 let serial = Promise.resolve()
 
 export function createRouter({ fs, dir, handlers, debug=false }) {
-  async function preview(result, committed=false) {
+  // 仅缓存写入附带的预览，回执对象定位到原请求；图片不进入持久化快照。
+  const previews = new Map()
+  let rendering
+  function cachePreview(receipt, { image, text }) {
+    if (image?.length > 4 * 1024 * 1024) return
+    previews.set(receipt, { image, text })
+    if (previews.size > 8) previews.delete(previews.keys().next().value)
+  }
+
+  async function preview(result, committed, { firstPerson, thirdPerson, rigPreview } = {}) {
     try {
-      const sheet=await handlers.render({width:512,height:512,fitHeight:true,columns:3,views:{front:[0,0,-1],iso:[1,0.65,-1],rear:[-1,0.35,1]}})
+      const options = rigPreview ?? (thirdPerson ? {thirdPerson:true,width:512,height:512}
+        : firstPerson ? {firstPerson:true,...firstPerson}
+        : {width:512,height:512,fitHeight:true,columns:3,views:{front:[0,0,-1],iso:[1,0.65,-1],rear:[-1,0.35,1]}})
+      const sheet=await handlers.render(options)
+      if (committed && !sheet?.image) throw Error('未返回图片')
       result.image=sheet.image
+      if (sheet.diagnostics && !result.text.includes(sheet.diagnostics)) result.text+=`\n${sheet.diagnostics}`
     } catch(error) {
-      result.text+=`\n${committed ? '编辑已提交，' : ''}预览失败：${error.message}（用 bb_render 重新取图）`
+      result.text+=`\n${committed ? '编辑已提交，' : ''}${thirdPerson?'第三人称':firstPerson?'第一人称':rigPreview?'骨架':''}预览失败：${error.message}（用 bb_render 重新取图）`
     }
   }
   fs.mkdirSync(dir, { recursive: true })
@@ -237,7 +263,8 @@ export function createRouter({ fs, dir, handlers, debug=false }) {
       const project=Project
       if (!project || project.uuid!==args.project || !ModelProject.all.includes(project)) throw Error('当前标签已变化')
       const result={text:project.name,project:project.uuid}
-      if (project.elements.length) await preview(result)
+      if (args.firstPerson && args.thirdPerson) throw Error('面板预览每次只能选择一个视角')
+      if (project.elements.length || args.firstPerson===true || args.thirdPerson===true) await preview(result,false,{firstPerson:args.firstPerson===true,thirdPerson:args.thirdPerson===true})
       if (Project!==project || !ModelProject.all.includes(project)) throw Error('当前标签已变化')
       return result
     }
@@ -245,15 +272,25 @@ export function createRouter({ fs, dir, handlers, debug=false }) {
     const receipt = state.receipts[key]
     if (receipt) {
       if (receipt.op !== op || (args.project && args.project !== receipt.project)) throw Error(`请求 id ${id} 已用于 ${receipt.op}，工程 ${receipt.project}`)
-      const { op: _, hasPreview, ...result } = receipt
+      const { op: _, hasPreview, firstPerson, rigPreview, ...result } = receipt
       if (receipt.closed || !receipt.revision) return result
       if (!recoverable.has(receipt.project) && !ModelProject.all.some(p=>p.uuid===receipt.project)) return unavailable(receipt.project)
       const live=select(receipt.project)
-      if (hasPreview && state.projects[receipt.project]?.version===Number(receipt.revision) && !globalThis.Undo?.current_save && !Project?.locked) {
-        if(changedField(state.projects[receipt.project].content, snapshot())===undefined) await preview(result,true)
+      if (opening) result.opened=true
+      const record=state.projects[receipt.project]
+      let current=record?.version===Number(receipt.revision)
+      if (hasPreview) {
+        const cached=previews.get(receipt)
+        if (current && cached) {
+          // 手改未必已推进版本；无法核验时也只返回原提交信息。
+          try { current=!globalThis.Undo?.current_save && !Project?.locked && changedField(record.content,snapshot())===undefined }
+          catch { current=false }
+        }
+        if (current && cached) Object.assign(result,cached)
+        else result.text+='\n原自动预览不可用，用 bb_render 获取当前工程画面。'
       }
       if (!ModelProject.all.includes(live)) return unavailable(receipt.project)
-      if (state.projects[receipt.project]?.version!==Number(receipt.revision)) {
+      if (!current) {
         result.text=`历史回执（版本 ${receipt.revision}），用 bb_inspect 读取最新版本\n${result.text}`
       }
       return result
@@ -361,18 +398,22 @@ export function createRouter({ fs, dir, handlers, debug=false }) {
       const warning=uvWarning(project)
       if (warning) result.text+=`\n${warning}`
     }
-    if (show && args.preview!==false && !result.error && project.elements?.length && handlers.render) {
-      await preview(result,true)
-    }
+    const firstPerson = result.firstPersonPreview
+    const rigPreview = result.rigPreview
+    delete result.firstPersonPreview
+    delete result.rigPreview
+    const autoPreview = (rigPreview || firstPerson || (show && args.preview!==false && project.elements?.length)) && !result.error && handlers.render
     if (!isCurrent()) return interrupted()
     if (opening) {
       result.opened=true
       result.text+=`\n已打开 ${project.name} · ${project.elements.length} 个元素`
     }
-    // Older clients may not expose curves in their tool schema. Mention the
-    // native entry point once on binding, never on each edit or inspection.
-    if (binding && !result.error && !prior?.owners?.includes(owner) && !args.plan?.curves?.length) {
-      result.text+='\n方盒拟合参数：bb_catalog(name="curve")'
+    if (binding && !result.error && !prior?.owners?.includes(owner)) {
+      if (!args.plan?.curves?.length) result.text+='\n方盒拟合参数：bb_catalog(name="curve")'
+      if (project.format.bone_rig && project.format.animation_mode && !project[mappingKey]) {
+        if (args.plan) result.text+=`\n${rigReport(project).text}`
+        result.text+='\n可动实体和机构先设 groups.parent/origin。打键前用 bb_call(name="constraint") 查改持续联动和限位；末端落点用 rig 建 IK 并给 controller 打位置键。见 bb_help(topic="motion")。'
+      }
     }
     const response = { ...result, project: uuid, revision: String(version) }
     if (binding || write || prior?.content !== content) {
@@ -382,19 +423,39 @@ export function createRouter({ fs, dir, handlers, debug=false }) {
       const next = { projects: { ...state.projects, [uuid]: { owners, version, content, createdBy, source } }, receipts: { ...state.receipts }, active: { ...state.active } }
       if (binding) next.active[owner] = uuid
       if (binding || write) {
-        remember(next,key,{ op, hasPreview:!!(show && response.image), text: response.text, project: uuid, revision: response.revision, error: response.error, partial:response.partial })
+        const hasPreview=!!(autoPreview || (op==='call' && args.name==='batch' && response.image))
+        remember(next,key,{ op, hasPreview, text: response.text, project: uuid, revision: response.revision, opened:response.opened, error: response.error, partial:response.partial })
       }
+      // 先提交版本和去重回执，避免断线或预览中途退出后重做写入。
       commit(next)
+      const saved=next.receipts[key]
+      if (autoPreview) {
+        rendering={key,op,project:uuid,response:{...response}}
+        try { await preview(response,true,{firstPerson,rigPreview}) }
+        finally { rendering=undefined }
+        if (!isCurrent()) return interrupted()
+      }
+      if (saved?.hasPreview) cachePreview(saved,response)
     }
     return response
   }
 
   return request => {
+    // 正在取图时，只读同一写入的已提交回执，不碰编辑器或等待渲染队列。
+    if (rendering && rendering.key===JSON.stringify([request.owner,request.id])) {
+      const {op,project,response}=rendering
+      if (request.op!==op || (request.args?.project && request.args.project!==project)) {
+        return Promise.resolve({error:true,text:`请求 id ${request.id} 已用于 ${op}，工程 ${project}`})
+      }
+      if (!ModelProject.all.some(p=>p.uuid===project)) return Promise.resolve(unavailable(project))
+      return Promise.resolve({...response,text:`${response.text}\n编辑已提交，自动预览仍在生成，可用 bb_render 另取画面。`})
+    }
     const work = serial.then(async () => {
       const previous = Project
       const {op,args}=request
       const curveQuery = args?.name==='curve' && ['fit','sample'].includes(args.args?.op ?? 'fit')
-      const write = op === 'edit' || op === 'motion' || (op==='call' && (args?.kind ?? 'tool')==='tool' && !curveQuery)
+      const mappingQuery = Object.hasOwn(mappingHelp,args?.name) && ['show','code','preview'].includes(args.args?.op)
+      const write = op === 'edit' || op === 'motion' || (op==='call' && (args?.kind ?? 'tool')==='tool' && !curveQuery && !mappingQuery)
       const restore = !write && !['create','load','attach','focus'].includes(op)
       try {
         return await execute(request,write)

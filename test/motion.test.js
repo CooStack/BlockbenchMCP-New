@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import Ajv from 'ajv';
 import { motion, motionHelp, motionSchema } from '../desktop/motion.js';
+import { mappingKey } from '../desktop/first-person.js';
 
-function installWorld({ format = 'free', groups = [{ name: 'head', uuid: 'head-1', constructor: { animator: class {} } }], failAt = -1 } = {}) {
+function installWorld({ format = 'free', groups = [{ name: 'head', uuid: 'head-1', constructor: { animator: class {} } }], controllers = [], failAt = -1 } = {}) {
   const state = { animations: [], undo: 0, finish: 0, cancel: 0, preview: 0 };
   const createAnimator = () => {
     const animator = { position: [], rotation: [], scale: [], addKeyframe(input) {
@@ -27,6 +28,7 @@ function installWorld({ format = 'free', groups = [{ name: 'head', uuid: 'head-1
   globalThis.Project = {};
   globalThis.Format = { animation_mode: true, id: format };
   globalThis.Group = { all: groups };
+  globalThis.NullObject = { all: controllers };
   globalThis.Animation = MockAnimation;
   globalThis.Animator = { preview() { state.preview++; } };
   globalThis.Undo = {
@@ -49,6 +51,21 @@ test('creates a native animation with batch keyframes and informative result', (
   assert.equal(state.finish, 1);
   assert.equal(state.preview, 0);
   assert.equal(Animation.selected, null);
+  assert.equal(result.firstPersonPreview, undefined);
+});
+
+test('已绑定工程按本次编辑的时间去重取样，单键修改只回看该键', () => {
+  installWorld({ format: 'geckolib_model' });
+  Project[mappingKey] = { right:'head-1' };
+  const keys = [0, 0.1, 0.2, 0.7, 1].map(time => ({time, value:0}));
+  const args = {name:'test',tracks:[{...simpleTrack[0],keyframes:keys},{...simpleTrack[0],channel:'position'}]};
+  const { firstPersonPreview } = motion(args);
+  assert.equal(firstPersonPreview.animation_id, Animation.all[0].uuid);
+  assert.equal(firstPersonPreview.thirdPerson,true);
+  assert.equal(firstPersonPreview.scanAim,true);
+  assert.deepEqual(firstPersonPreview.times, [0,0.2,1]);
+  const update = motion({animation_id: firstPersonPreview.animation_id, replace:true, tracks:[{...simpleTrack[0],keyframes:[keys[1]]}]});
+  assert.deepEqual(update.firstPersonPreview.times, [0.1]);
 });
 
 test('rejects missing bones, ambiguous names and unsorted frames before mutation', () => {
@@ -137,4 +154,120 @@ test('publishes focused schema and Chinese motion guidance', () => {
   assert.match(motionHelp, /"revision":"1"/);
   assert.match(motionSchema.properties.length.description, /原时长与本次末键时间的较大值/);
   assert.match(motionSchema.properties.length.description, /不可短于/);
+});
+
+test('IK 控制器位置轨道可按名写入并按 UUID 替换，与同名骨骼组独立', () => {
+  const state = installWorld({ format: 'geckolib_model', controllers: [
+    {name: 'head', uuid: 'ik-1', ik_target: 'hand'}, {name: 'pole', uuid: 'ik-2'}
+  ] });
+  const track = { controller: 'head', channel: 'position', keyframes: [{time: 0, value: 0}, {time: 1, value: [1, 0, -3]}] };
+  const tracks = [...simpleTrack, track, {bone:'pole', channel:'position', keyframes:[{time:0,value:2}]}];
+  const validate = new Ajv().compile(motionSchema);
+  assert.ok(validate({name:'reach', tracks}));
+  motion({name:'reach', tracks});
+  const clip = state.animations[0];
+  assert.equal(clip.animators['head-1'].rotation.length, 2);
+  assert.equal(clip.animators['ik-2'].position[0].get('x'), 2);
+  assert.equal(clip.animators['ik-1'].position[1].get('z'), -3);
+  motion({animation_id:clip.uuid, replace:true, tracks:[{bone:'ik-1',channel:'position',keyframes:[{time:1,value:4}]}]});
+  assert.equal(clip.animators['ik-1'].position.length, 2);
+  assert.equal(clip.animators['ik-1'].position[1].get('z'), 4);
+  assert.equal(state.finish, 2);
+});
+
+test('逐链回读当前片段：逐骨旋转、仅极点、目标补键、另一条链及映射回看', () => {
+  const groups = [], controllers = [];
+  function joint(name, x, parent) {
+    const bone = { name, uuid:name, origin:[x,1,0], parent, constructor:{animator:class {}} };
+    groups.push(bone);
+    return bone;
+  }
+  const start = joint('A',0,'root'), middle = joint('B',5,start), tip = joint('C',9,middle);
+  const other = joint('D',-3,start);
+  joint('E',-8,other);
+  installWorld({format:'geckolib_model', groups, controllers});
+  Format.bone_rig = true;
+  Object.assign(Project, { groups, elements:controllers });
+  const rotations = ['A','B','D'].map(bone => ({...simpleTrack[0],bone}));
+  const fk = motion({name:'swing',tracks:rotations});
+  assert.match(fk.text,/IK 0\/0.*\n逐骨旋转：A→B→C、A→D→E.*保留 FK/);
+  assert.deepEqual(fk.rigPreview.times,[0,0.5,1]);
+  assert.equal(fk.rigPreview.rig,true);
+  controllers.push({type:'null_object',uuid:'p',name:'bend'},
+    {type:'null_object',uuid:'ctrl',name:'reach',ik_target:'C',constructor:{animator:{getIKChain:()=>({bones:[start,middle,tip]})}}});
+  const pos = controller => ({controller,channel:'position',keyframes:[{time:0,value:0}]});
+  const idle = motion({name:'still',tracks:[pos('bend')]});
+  assert.match(idle.text,/IK 0\/1\n本片段未打位置键：reach/);
+  const active = motion({animation_id:idle.rigPreview.animation_id,tracks:[pos('reach')]});
+  assert.match(active.text,/IK 1\/1：reach→C/);
+  assert.doesNotMatch(active.text,/未打位置键/);
+  const update = motion({animation_id:fk.rigPreview.animation_id,tracks:[pos('bend')]});
+  assert.match(update.text,/IK 0\/1.*\n.*reach.*\n逐骨旋转/);
+  Project[mappingKey] = {right:'B'};
+  const mapped = motion({name:'mapped',tracks:rotations});
+  assert.ok(mapped.firstPersonPreview);
+  assert.equal(mapped.rigPreview,undefined);
+});
+
+test('同轴、单关节不提示逐链 IK，约束可独立触发骨架预览', () => {
+  const groups = ['hub','offset','blade'].map((name,i)=>({name,uuid:name,origin:[i===2?4:0,0,0],constructor:{animator:class {}}}));
+  groups[1].parent=groups[0];
+  groups[2].parent=groups[1];
+  installWorld({groups});
+  Format.bone_rig = true;
+  Project.groups=groups;
+  const tracks=groups.slice(0,2).map(b=>({...simpleTrack[0],bone:b.name}));
+  assert.equal(motion({name:'fan',tracks}).rigPreview,undefined);
+  Project.blockbench_new_constraints=[{type:'limit_rotation',bone:'hub'}];
+  const linked=motion({name:'limited',tracks});
+  assert.match(linked.text,/工程约束 1/);
+  assert.doesNotMatch(linked.text,/逐骨旋转/);
+  assert.ok(linked.rigPreview);
+});
+
+test('按轴反馈持续联动、限位与重复驱动，映射臂同样能看到约束', () => {
+  const groups=['motor','lever'].map(name=>({uuid:name,name,constructor:{animator:class {}}}));
+  installWorld({groups,format:'geckolib_model'});
+  Format.bone_rig=true;
+  Project.groups=groups;
+  const rotate=(bone,value)=>({bone,channel:'rotation',keyframes:[{time:0,value:0},{time:1,value}]});
+  const motor=rotate('motor',[0,0,90]);
+  const lever=rotate('lever',[0,0,-45]);
+  assert.doesNotMatch(motion({name:'single',tracks:[motor]}).text,/未设约束/);
+  const manual=motion({name:'pair',tracks:[motor,lever]});
+  assert.match(manual.text,/多骨打键，未设约束.*constraint/);
+  assert.equal(manual.rigPreview,undefined);
+  Project.blockbench_new_constraints=[{type:'copy_rotation',bone:'lever',source:'motor',axes:'xz',ratio:-0.5},
+    {type:'limit_rotation',bone:'lever',axes:'xyz',min:[null,null,-40],max:[null,null,40]}];
+  const limited=motion({name:'limit',tracks:[motor,rotate('lever',[0,5,0])]});
+  assert.match(limited.text,/lever 复制旋转 XZ←motor×-0.5、lever 限制旋转 Z/);
+  assert.doesNotMatch(limited.text,/从动通道|未设约束/);
+  Project[mappingKey]={right:'motor'};
+  const clash=motion({name:'overlap',tracks:[motor,lever]});
+  assert.match(clash.text,/从动通道也有键：lever 局部旋转 Z←motor/);
+  assert.ok(clash.firstPersonPreview);
+  assert.equal(clash.rigPreview,undefined);
+  Project.blockbench_new_constraints=[{type:'copy_position',bone:'lever',source:'motor',axes:'y',ratio:1}];
+  const follow=motion({name:'move',tracks:[{...lever,channel:'position'}]});
+  assert.match(follow.text,/模型空间位置 Y←motor/);
+});
+
+test('控制器校验名称冲突、锁定、重复轨道及不支持的通道，错误不提交', () => {
+  const state = installWorld({controllers: [
+    {name:'grip',uuid:'ik-1'}, {name:'grip',uuid:'ik-2'}, {name:'pole',uuid:'ik-3',locked:true}
+  ]});
+  const base = {channel:'position',keyframes:[{time:0,value:0}]};
+  const validate = new Ajv().compile(motionSchema);
+  for (const extra of [{}, {bone:'head',controller:'grip'}, {bone:'head',controller:'grip',channel:'rotation'}, {controller:'ik-1',channel:'rotation'}]) {
+    const args = {name:'bad',tracks:[{...base,...extra}]};
+    assert.equal(validate(args), false);
+    assert.throws(() => motion(args), /二选一|仅支持 position/);
+  }
+  const write = (...targets) => motion({name:'bad',tracks:targets.map(t=>({...base,...t}))});
+  assert.throws(()=>write({controller:'head'}), /找不到控制器/);
+  assert.throws(()=>write({controller:'grip'}), /重名/);
+  assert.throws(()=>write({controller:'pole'}), /锁定/);
+  assert.throws(()=>write({controller:'ik-1'}, {bone:'ik-1'}), /重复/);
+  assert.throws(()=>write({bone:'ik-1',channel:'scale'}), /仅支持 position/);
+  assert.equal(state.undo, 0);
 });

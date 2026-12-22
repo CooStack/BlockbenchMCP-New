@@ -3,6 +3,10 @@ import { version } from '../package.json'
 import { edit } from './model.js'
 import { motion } from './motion.js'
 import { render } from './render.js'
+import { installFirstPerson } from './first-person-view.js'
+import { installRigView } from './rig-view.js'
+import { installConstraints } from './constraints.js'
+import { installRigAnimation } from './rig-animation.js'
 import { audit } from './audit.js'
 import { catalog, call, profileStore } from './native.js'
 import { host, endpointFile, MAX_BYTES, stateDir } from '../core/protocol.js'
@@ -10,12 +14,20 @@ import { host, endpointFile, MAX_BYTES, stateDir } from '../core/protocol.js'
 let server
 let stopWatching
 let releaseWindow
+let removeFirstPerson
+let removeRigView, removeConstraints, removeRigAnimation
 const clients = new Set()
 BBPlugin.register('blockbench_new', {
   title: 'Blockbench-new', author: 'Blockbench MCP-NEW', version,
   variant: 'desktop', min_version: '5.2.0', icon: 'view_in_ar',
   description: '本机多智能体建模、离屏动画拼图与重面检查。',
   onload() {
+    removeFirstPerson = installFirstPerson()
+    if (typeof Blockbench.on === 'function' && typeof Property !== 'undefined') {
+      removeConstraints = installConstraints()
+      removeRigAnimation = installRigAnimation()
+      removeRigView = installRigView()
+    }
     const fs = requireNativeModule('fs')
     const net = requireNativeModule('net')
     const {env} = requireNativeModule('process')
@@ -93,6 +105,10 @@ BBPlugin.register('blockbench_new', {
     }).catch(fail)
   },
   onunload() {
+    removeRigView?.()
+    removeRigAnimation?.()
+    removeConstraints?.()
+    removeFirstPerson?.()
     stopWatching?.()
     releaseWindow?.()
     server?.close()

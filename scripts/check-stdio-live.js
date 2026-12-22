@@ -5,6 +5,7 @@ import {resolve} from 'node:path'
 import {Client} from '@modelcontextprotocol/sdk/client/index.js'
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js'
 import {projectRpc} from '../dsh-plugin/projects.js'
+import {awaitReceipt} from './await-receipt.js'
 
 const name='Regression-'+randomUUID().slice(0,8)
 const root=resolve('.review',name)
@@ -14,7 +15,7 @@ const client=new Client({name:'stdio-live',version:'1'})
 await client.connect(new StdioClientTransport({command:process.execPath,args:['mcp.js','--root',root]}))
 const hash=data=>createHash('sha256').update(data).digest('hex')
 async function run(tool,args={},error){
-  const result=await client.callTool({name:tool,arguments:args})
+  const result=await awaitReceipt((name,input)=>client.callTool({name,arguments:input}),tool,args)
   const text=result.content[0].text
   const image=result.content[1] && Buffer.from(result.content[1].data,'base64')
   const [,project,revision]=/project=([\w-]+) revision=(\d+)/.exec(text)??[]

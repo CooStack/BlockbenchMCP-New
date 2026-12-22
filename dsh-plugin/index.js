@@ -3,14 +3,28 @@ import { resolve } from 'node:path'
 import { inside } from '../core/assets.js'
 import { createAgent, initialTools, instructions } from '../core/agent.js'
 import { projectRoute } from './projects.js'
+import { writesPath } from './script-writes.js'
 
 const output = {
   schema: { type: 'array', items: { type: 'object', additionalProperties: true } },
   render: (_args, blocks) => blocks,
 }
 
+const isModel = path => typeof path === 'string' && /\.bbmodel$/i.test(path)
+const isScript = path => /\.(py|[cm]?[jt]s|ps1|sh)$/i.test(path)
+
 function writesModel(code) {
-  return /\.bbmodel\b/i.test(code) && /\b(?:write_text|write_bytes|writeFile(?:Sync)?|createWriteStream|Set-Content|Add-Content|Out-File|WriteAllText|WriteAllBytes)\b|\bopen\s*\([^\n]*['"][wax][bt+]*['"]|(?:^|\s)>>?\s*[^\n]*\.bbmodel/i.test(code)
+  return typeof code === 'string' && /\.bbmodel\b/i.test(code) && writesPath(code, isModel)
+}
+
+function patchWritesModel(patch) {
+  for (const part of patch.split(/^\*\*\* (?:Add File|Update File): /m).slice(1)) {
+    const [file, ...lines] = part.split(/\r?\n/)
+    const moved = lines.find(s => s.startsWith('*** Move to: '))?.slice('*** Move to: '.length)
+    if (isModel(file.trim()) || isModel(moved?.trim())) return true
+    if (isScript(moved ?? file) && writesModel(lines.filter(s => s.startsWith('+')).map(s => s.slice(1)).join('\n'))) return true
+  }
+  return false
 }
 
 function runsModelScript(command, workdir, workspace) {
@@ -31,10 +45,9 @@ function guardModelWrite({ name, arguments: args }, workspace) {
   const file = name==='write' || name==='edit' ? args.file_path : undefined
   const patch = name==='apply_patch' ? args.input : undefined
   const command = ['pwsh','bash','terminal_write'].includes(name) ? args.command ?? args.text : undefined
-  const code = command || (/^\*\*\* (?:Add File|Update File): .*\.(py|[cm]?[jt]s|ps1|sh)\s*$/im.test(patch) && patch) ||
-    (/\.(py|[cm]?[jt]s|ps1|sh)$/i.test(file) && (args.content ?? args.new_string))
-  if (/\.bbmodel$/i.test(file) || /^\*\*\* (?:Add File|Update File|Move to): .*\.bbmodel\s*$/im.test(patch) ||
-      writesModel(code) || (typeof command==='string' && workspace && runsModelScript(command,args.workdir,workspace))) {
+  if (isModel(file) || (typeof patch === 'string' && patchWritesModel(patch)) ||
+      (isScript(file) && writesModel(args.content ?? args.new_string)) || writesModel(command) ||
+      (typeof command==='string' && workspace && runsModelScript(command,args.workdir,workspace))) {
     return '.bbmodel 直接写入已拦截。用 bb_edit、bb_motion 或 bb_call 编辑工程，bb_export 保存。'
   }
 }
@@ -79,10 +92,15 @@ export function bindAgentTools(agentContext, manager, attachments, owner) {
           return Promise.all(result.content.map(async item => {
             if (item.type === 'text') return item
             if (item.type !== 'image') throw Error(`${name} 返回 ${item.type}，仅支持 text 和 image`)
-            const attachment = await attachments.saveImage({
-              data: Buffer.from(item.data, 'base64'), mediaType: item.mimeType,
-            })
-            return { type: 'image', attachment }
+            try {
+              const attachment = await attachments.saveImage({
+                data: Buffer.from(item.data, 'base64'), mediaType: item.mimeType,
+              })
+              return { type: 'image', attachment }
+            } catch (error) {
+              if (!result.content.some(block => block.type === 'text' && block.text)) throw error
+              return { type: 'text', text: `操作已完成，但图片附件保存失败：${error.message}。请保留上述回执，不要重复写入；可用 bb_render 重新取图。` }
+            }
           }))
         },
         isConcurrencySafe: () => false,

@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import * as plugin from '../index.js'
+import guardCases from './guard-cases.json' with { type: 'json' }
 
 const installation = process.env.DSH_INSTALL_DIR
 test('DSH 共享 API 将侧栏请求分发给插件且仅允许所有者访问', {
@@ -73,7 +74,7 @@ test('DSH native scopes isolate dynamically added tools', {
   await host
   assert.ok(ctx.tools.get('bb_create', a))
   const help = ctx.tools.get('bb_help', a)
-  for (const topic of ['edit','motion','render','audit']) {
+  for (const topic of ['edit','motion','render','audit','first_person','third_person']) {
     const result = await help.execute({topic}, {agent:a})
     assert.ok(result[0].text.length > 40)
     assert.equal(ctx.tools.get('bb_help', a), help)
@@ -81,6 +82,9 @@ test('DSH native scopes isolate dynamically added tools', {
   assert.ok(ctx.tools.get('bb_edit', a))
   assert.match(guidance[0].text({scope:a}),/bb_edit/)
   assert.match(ctx.tools.checkGuards({name:'write',arguments:{file_path:'x.bbmodel'},agent:a}).reason,/bb_edit/)
+  const check = command => ctx.tools.checkGuards({name:'pwsh',arguments:{command},agent:a})
+  for (const command of guardCases.allow) assert.ok(!check(command)?.reason,command)
+  for (const command of guardCases.deny) assert.match(check(command).reason,/bb_edit/,command)
   assert.equal(ctx.tools.get('bb_create', b), undefined)
   await ctx.serial('agent/created', { agent: b })
   assert.ok(ctx.tools.get('bb_create', b))

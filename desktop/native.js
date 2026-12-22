@@ -2,10 +2,15 @@ import {edit,editHelp,curve} from './model.js'
 import {curveHelp,matchesCurve} from './curve.js'
 import {motion,motionHelp} from './motion.js'
 import {render,renderHelp} from './render.js'
+import {changeMapping, mappingInfo, resolveMapping} from './first-person.js'
+import {mappingHelp} from './mapping-help.js'
+import {mappingCode} from './first-person-code.js'
 import {audit,auditHelp} from './audit.js'
 import {registerExtensions} from './extensions.js'
 import {registerGeometry} from './geometry.js'
 import {registerControls} from './controls.js'
+import {watchIK} from './rig.js'
+import {changeConstraints, constraintHelp} from './constraints.js'
 
 function find(list,id,field='目标'){
   const matches=list.filter(o=>o.uuid===id || o.name===id)
@@ -13,7 +18,7 @@ function find(list,id,field='目标'){
   if(matches.length>1) throw Error(`${field}=${id} 匹配多个对象，请改用 UUID`)
   return matches[0]
 }
-function change(aspects,label,fn){
+function change(aspects,label,fn,revert){
   if(Undo.current_save) throw Error('请先完成或取消当前编辑')
   Undo.initEdit(aspects)
   try {
@@ -21,7 +26,7 @@ function change(aspects,label,fn){
     Undo.finishEdit(label)
     Canvas.updateAll()
     return value
-  } catch(e){if(Undo.current_save)Undo.cancelEdit();throw e}
+  } catch(e){if(Undo.current_save)Undo.cancelEdit(revert);throw e}
 }
 function info(value){return {text:JSON.stringify(value)??'完成'}}
 const ops={}
@@ -31,6 +36,21 @@ registerGeometry({add,change,find,info,ops})
 add('edit',editHelp,edit)
 add('curve',curveHelp,curve)
 add('motion',motionHelp,motion)
+add('constraint',constraintHelp,changeConstraints)
+for (const [name,help] of Object.entries(mappingHelp)) add(name,help,({op,...input})=>{
+  if(op==='show') return {text:mappingInfo(resolveMapping(),name==='third_person')}
+  if(op==='code') return {text:mappingCode(resolveMapping(),input), code:true}
+  if(op==='preview') {
+    const third = name==='third_person'
+    const {adjust,matrices,...options}=input
+    for(const key of Object.keys(options)) if(![third?'firstPerson':'thirdPerson','animation_id','times','views','width','height','columns','background','rig'].includes(key)) throw Error(`试摆未知字段 ${key}，校准参数放入 adjust`)
+    if(matrices!==undefined && typeof matrices!=='boolean') throw Error('matrices 需为布尔值')
+    if(matrices && !third) throw Error('要核对玩家层矩阵，请用 third_person 的 preview')
+    if(matrices && options.times?.length>3) throw Error('矩阵对照每次最多 3 个时间点')
+    return render({...options,[third?'thirdPerson':'firstPerson']:true,[third?'thirdAdjust':'firstAdjust']:adjust,matrices})
+  }
+  return changeMapping(op,input,name==='third_person')
+})
 add('render',renderHelp,render)
 add('audit',auditHelp,audit)
 add('close_draft','关闭并丢弃自己创建且独占的未保存草稿。单独调用，name 填完整工程名，confirm 填工程 UUID。',()=>{throw Error('close_draft 不能放在 batch 中，请单独调用')},true)
@@ -95,15 +115,20 @@ add('select','用 ids 数组替换当前选择。每项为元素或组的唯一�
 add('objects','批量修改元素或组。items 每项含 id（唯一名称或 UUID），可改 name、parent（组名、UUID 或 root）、rotation:[x,y,z]（度）、origin:[x,y,z]、visibility（布尔）。duplicate:true 先复制再改副本，remove:true 直接删除原对象。',({items})=>{
   const objects=items.map((x,i)=>find([...Outliner.elements,...Group.all],x.id,`items[${i}].id`))
   const aspects={outliner:true,elements:[...Outliner.elements],groups:[...Group.all]}
-  return change(aspects,'Batch objects',()=>info(items.map((s,i)=>{
-    let o=objects[i]
-    if(o.locked)throw Error(`items[${i}].id 对应的对象 ${o.name} 已锁定，请先解锁`)
-    if(s.remove){o.remove();return o.uuid}
-    if(s.duplicate){o=o.duplicate();(o instanceof Group?aspects.groups:aspects.elements).push(o)}
-    if(s.parent)o.addTo(s.parent==='root'?'root':find(Group.all,s.parent,`items[${i}].parent`))
-    for(const key of ['name','origin','rotation','visibility'])if(s[key]!==undefined)o[key]=s[key]
-    return o.uuid
-  })))
+  return change(aspects,'Batch objects',()=>{
+    const verifyIK=items.some(s=>s.parent||s.remove||s.duplicate) && watchIK()
+    const ids=items.map((s,i)=>{
+      let o=objects[i]
+      if(o.locked)throw Error(`items[${i}].id 对应的对象 ${o.name} 已锁定，请先解锁`)
+      if(s.remove){o.remove();return o.uuid}
+      if(s.duplicate){o=o.duplicate();(o instanceof Group?aspects.groups:aspects.elements).push(o)}
+      if(s.parent)o.addTo(s.parent==='root'?'root':find(Group.all,s.parent,`items[${i}].parent`))
+      for(const key of ['name','origin','rotation','visibility'])if(s[key]!==undefined)o[key]=s[key]
+      return o.uuid
+    })
+    if(verifyIK)verifyIK()
+    return info(ids)
+  },true)
 })
 add('history','查看撤销位置和最近 10 条记录。action 用 undo 撤销或 redo 重做，steps 为 1–100 的整数（默认 1）。',({action,steps=1})=>{
   if(action){
@@ -244,8 +269,8 @@ export async function call({kind='tool',name,args={},raw,shared},owner){
   if(kind==='resource')return resources[name]()
   if(ops[name].shared&&!shared)throw Error(`${name} 涉及共享编辑器，仅在获授权独占时传 shared:true`)
   const out=await ops[name].run(args,owner,shared)
-  // Each curve query already returns a bounded, independently parseable page.
-  if(!raw&&name!=='curve'&&out.text.length>3200)out.text=out.text.slice(0,3200)+'… 读取完整内容传 raw:true'
+  // 曲线分页和渲染器源代码都需保持完整。
+  if(!raw&&name!=='curve'&&!Object.hasOwn(mappingHelp,name)&&out.text.length>3200)out.text=out.text.slice(0,3200)+'… 读取完整内容传 raw:true'
   return out
 }
 add('batch','按顺序执行 steps:[{name,args},…]，不可嵌套 batch。共享操作需在顶层传 shared:true。出错即停，已完成的修改保留，分别撤销。每步仅返回前 180 个字符，图片和完整结果需单独调用。默认附批次预览，preview:false 关闭。',async({steps,preview=true},owner,shared)=>{
@@ -257,16 +282,24 @@ add('batch','按顺序执行 steps:[{name,args},…]，不可嵌套 batch。共�
   })
   const lines=[]
   let failure
+  let firstPersonPreview, rigPreview
   const project=Project
   for(const s of steps){
     try{
       if(Project!==project)throw Error('工程已切换，请先用 bb_list 核对目标工程')
       const r=await call({name:s.name,args:s.args,shared},owner)
       if(r.error)throw Error(r.text)
+      if(Object.hasOwn(mappingHelp,s.name) && s.args?.op==='clear') firstPersonPreview=undefined
+      else if(r.firstPersonPreview || r.rigPreview) {
+        firstPersonPreview=r.firstPersonPreview
+        rigPreview=r.rigPreview
+      }
       lines.push(`${s.name} ${r.text.slice(0,180)}`)
     }catch(e){failure=`第 ${lines.length+1} 步 ${s.name} 中止：${e.message}${lines.length?`（前 ${lines.length} 步已完成）`:''}`;break}
   }
   const out={text:[failure??`完成 ${lines.length} 步`,...lines].join('\n'),error:!!failure,partial:!!failure}
-  if(preview&&Project===project&&Project.elements.length)try{out.image=(await render()).image}catch(e){out.text+='\n'+e.message}
+  if(preview&&Project===project&&firstPersonPreview&&!failure)out.firstPersonPreview=firstPersonPreview
+  else if(preview&&Project===project&&rigPreview&&!failure)out.rigPreview=rigPreview
+  else if(preview&&Project===project&&Project.elements.length)try{out.image=(await render()).image}catch(e){out.text+='\n'+e.message}
   return out
 })

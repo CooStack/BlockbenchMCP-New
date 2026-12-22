@@ -2116,6 +2116,2063 @@
     }
   });
 
+  // node_modules/gifenc/dist/gifenc.js
+  var require_gifenc = __commonJS({
+    "node_modules/gifenc/dist/gifenc.js"(exports) {
+      var __defProp2 = Object.defineProperty;
+      var __markAsModule = (target) => __defProp2(target, "__esModule", { value: true });
+      var __export = (target, all) => {
+        for (var name in all)
+          __defProp2(target, name, { get: all[name], enumerable: true });
+      };
+      __markAsModule(exports);
+      __export(exports, {
+        GIFEncoder: () => GIFEncoder,
+        applyPalette: () => applyPalette,
+        default: () => src_default,
+        nearestColor: () => nearestColor,
+        nearestColorIndex: () => nearestColorIndex,
+        nearestColorIndexWithDistance: () => nearestColorIndexWithDistance,
+        prequantize: () => prequantize,
+        quantize: () => quantize,
+        snapColorsToPalette: () => snapColorsToPalette
+      });
+      var constants_default = {
+        signature: "GIF",
+        version: "89a",
+        trailer: 59,
+        extensionIntroducer: 33,
+        applicationExtensionLabel: 255,
+        graphicControlExtensionLabel: 249,
+        imageSeparator: 44,
+        signatureSize: 3,
+        versionSize: 3,
+        globalColorTableFlagMask: 128,
+        colorResolutionMask: 112,
+        sortFlagMask: 8,
+        globalColorTableSizeMask: 7,
+        applicationIdentifierSize: 8,
+        applicationAuthCodeSize: 3,
+        disposalMethodMask: 28,
+        userInputFlagMask: 2,
+        transparentColorFlagMask: 1,
+        localColorTableFlagMask: 128,
+        interlaceFlagMask: 64,
+        idSortFlagMask: 32,
+        localColorTableSizeMask: 7
+      };
+      function createStream(initialCapacity = 256) {
+        let cursor = 0;
+        let contents = new Uint8Array(initialCapacity);
+        return {
+          get buffer() {
+            return contents.buffer;
+          },
+          reset() {
+            cursor = 0;
+          },
+          bytesView() {
+            return contents.subarray(0, cursor);
+          },
+          bytes() {
+            return contents.slice(0, cursor);
+          },
+          writeByte(byte) {
+            expand(cursor + 1);
+            contents[cursor] = byte;
+            cursor++;
+          },
+          writeBytes(data, offset = 0, byteLength = data.length) {
+            expand(cursor + byteLength);
+            for (let i = 0; i < byteLength; i++) {
+              contents[cursor++] = data[i + offset];
+            }
+          },
+          writeBytesView(data, offset = 0, byteLength = data.byteLength) {
+            expand(cursor + byteLength);
+            contents.set(data.subarray(offset, offset + byteLength), cursor);
+            cursor += byteLength;
+          }
+        };
+        function expand(newCapacity) {
+          var prevCapacity = contents.length;
+          if (prevCapacity >= newCapacity)
+            return;
+          var CAPACITY_DOUBLING_MAX = 1024 * 1024;
+          newCapacity = Math.max(newCapacity, prevCapacity * (prevCapacity < CAPACITY_DOUBLING_MAX ? 2 : 1.125) >>> 0);
+          if (prevCapacity != 0)
+            newCapacity = Math.max(newCapacity, 256);
+          const oldContents = contents;
+          contents = new Uint8Array(newCapacity);
+          if (cursor > 0)
+            contents.set(oldContents.subarray(0, cursor), 0);
+        }
+      }
+      var BITS = 12;
+      var DEFAULT_HSIZE = 5003;
+      var MASKS = [
+        0,
+        1,
+        3,
+        7,
+        15,
+        31,
+        63,
+        127,
+        255,
+        511,
+        1023,
+        2047,
+        4095,
+        8191,
+        16383,
+        32767,
+        65535
+      ];
+      function lzwEncode(width, height, pixels, colorDepth, outStream = createStream(512), accum = new Uint8Array(256), htab = new Int32Array(DEFAULT_HSIZE), codetab = new Int32Array(DEFAULT_HSIZE)) {
+        const hsize = htab.length;
+        const initCodeSize = Math.max(2, colorDepth);
+        accum.fill(0);
+        codetab.fill(0);
+        htab.fill(-1);
+        let cur_accum = 0;
+        let cur_bits = 0;
+        const init_bits = initCodeSize + 1;
+        const g_init_bits = init_bits;
+        let clear_flg = false;
+        let n_bits = g_init_bits;
+        let maxcode = (1 << n_bits) - 1;
+        const ClearCode = 1 << init_bits - 1;
+        const EOFCode = ClearCode + 1;
+        let free_ent = ClearCode + 2;
+        let a_count = 0;
+        let ent = pixels[0];
+        let hshift = 0;
+        for (let fcode = hsize; fcode < 65536; fcode *= 2) {
+          ++hshift;
+        }
+        hshift = 8 - hshift;
+        outStream.writeByte(initCodeSize);
+        output(ClearCode);
+        const length3 = pixels.length;
+        for (let idx = 1; idx < length3; idx++) {
+          next_block: {
+            const c = pixels[idx];
+            const fcode = (c << BITS) + ent;
+            let i = c << hshift ^ ent;
+            if (htab[i] === fcode) {
+              ent = codetab[i];
+              break next_block;
+            }
+            const disp = i === 0 ? 1 : hsize - i;
+            while (htab[i] >= 0) {
+              i -= disp;
+              if (i < 0)
+                i += hsize;
+              if (htab[i] === fcode) {
+                ent = codetab[i];
+                break next_block;
+              }
+            }
+            output(ent);
+            ent = c;
+            if (free_ent < 1 << BITS) {
+              codetab[i] = free_ent++;
+              htab[i] = fcode;
+            } else {
+              htab.fill(-1);
+              free_ent = ClearCode + 2;
+              clear_flg = true;
+              output(ClearCode);
+            }
+          }
+        }
+        output(ent);
+        output(EOFCode);
+        outStream.writeByte(0);
+        return outStream.bytesView();
+        function output(code) {
+          cur_accum &= MASKS[cur_bits];
+          if (cur_bits > 0)
+            cur_accum |= code << cur_bits;
+          else
+            cur_accum = code;
+          cur_bits += n_bits;
+          while (cur_bits >= 8) {
+            accum[a_count++] = cur_accum & 255;
+            if (a_count >= 254) {
+              outStream.writeByte(a_count);
+              outStream.writeBytesView(accum, 0, a_count);
+              a_count = 0;
+            }
+            cur_accum >>= 8;
+            cur_bits -= 8;
+          }
+          if (free_ent > maxcode || clear_flg) {
+            if (clear_flg) {
+              n_bits = g_init_bits;
+              maxcode = (1 << n_bits) - 1;
+              clear_flg = false;
+            } else {
+              ++n_bits;
+              maxcode = n_bits === BITS ? 1 << n_bits : (1 << n_bits) - 1;
+            }
+          }
+          if (code == EOFCode) {
+            while (cur_bits > 0) {
+              accum[a_count++] = cur_accum & 255;
+              if (a_count >= 254) {
+                outStream.writeByte(a_count);
+                outStream.writeBytesView(accum, 0, a_count);
+                a_count = 0;
+              }
+              cur_accum >>= 8;
+              cur_bits -= 8;
+            }
+            if (a_count > 0) {
+              outStream.writeByte(a_count);
+              outStream.writeBytesView(accum, 0, a_count);
+              a_count = 0;
+            }
+          }
+        }
+      }
+      var lzwEncode_default = lzwEncode;
+      function rgb888_to_rgb565(r, g, b) {
+        return r << 8 & 63488 | g << 2 & 992 | b >> 3;
+      }
+      function rgba8888_to_rgba4444(r, g, b, a) {
+        return r >> 4 | g & 240 | (b & 240) << 4 | (a & 240) << 8;
+      }
+      function rgb888_to_rgb444(r, g, b) {
+        return r >> 4 << 8 | g & 240 | b >> 4;
+      }
+      function clamp(value, min, max) {
+        return value < min ? min : value > max ? max : value;
+      }
+      function sqr(value) {
+        return value * value;
+      }
+      function find_nn(bins, idx, hasAlpha) {
+        var nn = 0;
+        var err = 1e100;
+        const bin1 = bins[idx];
+        const n1 = bin1.cnt;
+        const wa = bin1.ac;
+        const wr = bin1.rc;
+        const wg = bin1.gc;
+        const wb = bin1.bc;
+        for (var i = bin1.fw; i != 0; i = bins[i].fw) {
+          const bin = bins[i];
+          const n2 = bin.cnt;
+          const nerr2 = n1 * n2 / (n1 + n2);
+          if (nerr2 >= err)
+            continue;
+          var nerr = 0;
+          if (hasAlpha) {
+            nerr += nerr2 * sqr(bin.ac - wa);
+            if (nerr >= err)
+              continue;
+          }
+          nerr += nerr2 * sqr(bin.rc - wr);
+          if (nerr >= err)
+            continue;
+          nerr += nerr2 * sqr(bin.gc - wg);
+          if (nerr >= err)
+            continue;
+          nerr += nerr2 * sqr(bin.bc - wb);
+          if (nerr >= err)
+            continue;
+          err = nerr;
+          nn = i;
+        }
+        bin1.err = err;
+        bin1.nn = nn;
+      }
+      function create_bin() {
+        return {
+          ac: 0,
+          rc: 0,
+          gc: 0,
+          bc: 0,
+          cnt: 0,
+          nn: 0,
+          fw: 0,
+          bk: 0,
+          tm: 0,
+          mtm: 0,
+          err: 0
+        };
+      }
+      function create_bin_list(data, format) {
+        const bincount = format === "rgb444" ? 4096 : 65536;
+        const bins = new Array(bincount);
+        const size2 = data.length;
+        if (format === "rgba4444") {
+          for (let i = 0; i < size2; ++i) {
+            const color2 = data[i];
+            const a = color2 >> 24 & 255;
+            const b = color2 >> 16 & 255;
+            const g = color2 >> 8 & 255;
+            const r = color2 & 255;
+            const index = rgba8888_to_rgba4444(r, g, b, a);
+            let bin = index in bins ? bins[index] : bins[index] = create_bin();
+            bin.rc += r;
+            bin.gc += g;
+            bin.bc += b;
+            bin.ac += a;
+            bin.cnt++;
+          }
+        } else if (format === "rgb444") {
+          for (let i = 0; i < size2; ++i) {
+            const color2 = data[i];
+            const b = color2 >> 16 & 255;
+            const g = color2 >> 8 & 255;
+            const r = color2 & 255;
+            const index = rgb888_to_rgb444(r, g, b);
+            let bin = index in bins ? bins[index] : bins[index] = create_bin();
+            bin.rc += r;
+            bin.gc += g;
+            bin.bc += b;
+            bin.cnt++;
+          }
+        } else {
+          for (let i = 0; i < size2; ++i) {
+            const color2 = data[i];
+            const b = color2 >> 16 & 255;
+            const g = color2 >> 8 & 255;
+            const r = color2 & 255;
+            const index = rgb888_to_rgb565(r, g, b);
+            let bin = index in bins ? bins[index] : bins[index] = create_bin();
+            bin.rc += r;
+            bin.gc += g;
+            bin.bc += b;
+            bin.cnt++;
+          }
+        }
+        return bins;
+      }
+      function quantize(rgba, maxColors, opts = {}) {
+        const {
+          format = "rgb565",
+          clearAlpha = true,
+          clearAlphaColor = 0,
+          clearAlphaThreshold = 0,
+          oneBitAlpha = false
+        } = opts;
+        if (!rgba || !rgba.buffer) {
+          throw new Error("quantize() expected RGBA Uint8Array data");
+        }
+        if (!(rgba instanceof Uint8Array) && !(rgba instanceof Uint8ClampedArray)) {
+          throw new Error("quantize() expected RGBA Uint8Array data");
+        }
+        const data = new Uint32Array(rgba.buffer);
+        let useSqrt = opts.useSqrt !== false;
+        const hasAlpha = format === "rgba4444";
+        const bins = create_bin_list(data, format);
+        const bincount = bins.length;
+        const bincountMinusOne = bincount - 1;
+        const heap = new Uint32Array(bincount + 1);
+        var maxbins = 0;
+        for (var i = 0; i < bincount; ++i) {
+          const bin = bins[i];
+          if (bin != null) {
+            var d = 1 / bin.cnt;
+            if (hasAlpha)
+              bin.ac *= d;
+            bin.rc *= d;
+            bin.gc *= d;
+            bin.bc *= d;
+            bins[maxbins++] = bin;
+          }
+        }
+        if (sqr(maxColors) / maxbins < 0.022) {
+          useSqrt = false;
+        }
+        var i = 0;
+        for (; i < maxbins - 1; ++i) {
+          bins[i].fw = i + 1;
+          bins[i + 1].bk = i;
+          if (useSqrt)
+            bins[i].cnt = Math.sqrt(bins[i].cnt);
+        }
+        if (useSqrt)
+          bins[i].cnt = Math.sqrt(bins[i].cnt);
+        var h, l, l2;
+        for (i = 0; i < maxbins; ++i) {
+          find_nn(bins, i, false);
+          var err = bins[i].err;
+          for (l = ++heap[0]; l > 1; l = l2) {
+            l2 = l >> 1;
+            if (bins[h = heap[l2]].err <= err)
+              break;
+            heap[l] = h;
+          }
+          heap[l] = i;
+        }
+        var extbins = maxbins - maxColors;
+        for (i = 0; i < extbins; ) {
+          var tb;
+          for (; ; ) {
+            var b1 = heap[1];
+            tb = bins[b1];
+            if (tb.tm >= tb.mtm && bins[tb.nn].mtm <= tb.tm)
+              break;
+            if (tb.mtm == bincountMinusOne)
+              b1 = heap[1] = heap[heap[0]--];
+            else {
+              find_nn(bins, b1, false);
+              tb.tm = i;
+            }
+            var err = bins[b1].err;
+            for (l = 1; (l2 = l + l) <= heap[0]; l = l2) {
+              if (l2 < heap[0] && bins[heap[l2]].err > bins[heap[l2 + 1]].err)
+                l2++;
+              if (err <= bins[h = heap[l2]].err)
+                break;
+              heap[l] = h;
+            }
+            heap[l] = b1;
+          }
+          var nb = bins[tb.nn];
+          var n1 = tb.cnt;
+          var n2 = nb.cnt;
+          var d = 1 / (n1 + n2);
+          if (hasAlpha)
+            tb.ac = d * (n1 * tb.ac + n2 * nb.ac);
+          tb.rc = d * (n1 * tb.rc + n2 * nb.rc);
+          tb.gc = d * (n1 * tb.gc + n2 * nb.gc);
+          tb.bc = d * (n1 * tb.bc + n2 * nb.bc);
+          tb.cnt += nb.cnt;
+          tb.mtm = ++i;
+          bins[nb.bk].fw = nb.fw;
+          bins[nb.fw].bk = nb.bk;
+          nb.mtm = bincountMinusOne;
+        }
+        let palette = [];
+        var k = 0;
+        for (i = 0; ; ++k) {
+          let r = clamp(Math.round(bins[i].rc), 0, 255);
+          let g = clamp(Math.round(bins[i].gc), 0, 255);
+          let b = clamp(Math.round(bins[i].bc), 0, 255);
+          let a = 255;
+          if (hasAlpha) {
+            a = clamp(Math.round(bins[i].ac), 0, 255);
+            if (oneBitAlpha) {
+              const threshold = typeof oneBitAlpha === "number" ? oneBitAlpha : 127;
+              a = a <= threshold ? 0 : 255;
+            }
+            if (clearAlpha && a <= clearAlphaThreshold) {
+              r = g = b = clearAlphaColor;
+              a = 0;
+            }
+          }
+          const color2 = hasAlpha ? [r, g, b, a] : [r, g, b];
+          const exists = existsInPalette(palette, color2);
+          if (!exists)
+            palette.push(color2);
+          if ((i = bins[i].fw) == 0)
+            break;
+        }
+        return palette;
+      }
+      function existsInPalette(palette, color2) {
+        for (let i = 0; i < palette.length; i++) {
+          const p = palette[i];
+          let matchesRGB = p[0] === color2[0] && p[1] === color2[1] && p[2] === color2[2];
+          let matchesAlpha = p.length >= 4 && color2.length >= 4 ? p[3] === color2[3] : true;
+          if (matchesRGB && matchesAlpha)
+            return true;
+        }
+        return false;
+      }
+      function euclideanDistanceSquared(a, b) {
+        var sum = 0;
+        var n;
+        for (n = 0; n < a.length; n++) {
+          const dx = a[n] - b[n];
+          sum += dx * dx;
+        }
+        return sum;
+      }
+      function roundStep(byte, step) {
+        return step > 1 ? Math.round(byte / step) * step : byte;
+      }
+      function prequantize(rgba, { roundRGB = 5, roundAlpha = 10, oneBitAlpha = null } = {}) {
+        const data = new Uint32Array(rgba.buffer);
+        for (let i = 0; i < data.length; i++) {
+          const color2 = data[i];
+          let a = color2 >> 24 & 255;
+          let b = color2 >> 16 & 255;
+          let g = color2 >> 8 & 255;
+          let r = color2 & 255;
+          a = roundStep(a, roundAlpha);
+          if (oneBitAlpha) {
+            const threshold = typeof oneBitAlpha === "number" ? oneBitAlpha : 127;
+            a = a <= threshold ? 0 : 255;
+          }
+          r = roundStep(r, roundRGB);
+          g = roundStep(g, roundRGB);
+          b = roundStep(b, roundRGB);
+          data[i] = a << 24 | b << 16 | g << 8 | r << 0;
+        }
+      }
+      function applyPalette(rgba, palette, format = "rgb565") {
+        if (!rgba || !rgba.buffer) {
+          throw new Error("quantize() expected RGBA Uint8Array data");
+        }
+        if (!(rgba instanceof Uint8Array) && !(rgba instanceof Uint8ClampedArray)) {
+          throw new Error("quantize() expected RGBA Uint8Array data");
+        }
+        if (palette.length > 256) {
+          throw new Error("applyPalette() only works with 256 colors or less");
+        }
+        const data = new Uint32Array(rgba.buffer);
+        const length3 = data.length;
+        const bincount = format === "rgb444" ? 4096 : 65536;
+        const index = new Uint8Array(length3);
+        const cache = new Array(bincount);
+        const hasAlpha = format === "rgba4444";
+        if (format === "rgba4444") {
+          for (let i = 0; i < length3; i++) {
+            const color2 = data[i];
+            const a = color2 >> 24 & 255;
+            const b = color2 >> 16 & 255;
+            const g = color2 >> 8 & 255;
+            const r = color2 & 255;
+            const key = rgba8888_to_rgba4444(r, g, b, a);
+            const idx = key in cache ? cache[key] : cache[key] = nearestColorIndexRGBA(r, g, b, a, palette);
+            index[i] = idx;
+          }
+        } else {
+          const rgb888_to_key = format === "rgb444" ? rgb888_to_rgb444 : rgb888_to_rgb565;
+          for (let i = 0; i < length3; i++) {
+            const color2 = data[i];
+            const b = color2 >> 16 & 255;
+            const g = color2 >> 8 & 255;
+            const r = color2 & 255;
+            const key = rgb888_to_key(r, g, b);
+            const idx = key in cache ? cache[key] : cache[key] = nearestColorIndexRGB(r, g, b, palette);
+            index[i] = idx;
+          }
+        }
+        return index;
+      }
+      function nearestColorIndexRGBA(r, g, b, a, palette) {
+        let k = 0;
+        let mindist = 1e100;
+        for (let i = 0; i < palette.length; i++) {
+          const px2 = palette[i];
+          const a2 = px2[3];
+          let curdist = sqr2(a2 - a);
+          if (curdist > mindist)
+            continue;
+          const r2 = px2[0];
+          curdist += sqr2(r2 - r);
+          if (curdist > mindist)
+            continue;
+          const g2 = px2[1];
+          curdist += sqr2(g2 - g);
+          if (curdist > mindist)
+            continue;
+          const b2 = px2[2];
+          curdist += sqr2(b2 - b);
+          if (curdist > mindist)
+            continue;
+          mindist = curdist;
+          k = i;
+        }
+        return k;
+      }
+      function nearestColorIndexRGB(r, g, b, palette) {
+        let k = 0;
+        let mindist = 1e100;
+        for (let i = 0; i < palette.length; i++) {
+          const px2 = palette[i];
+          const r2 = px2[0];
+          let curdist = sqr2(r2 - r);
+          if (curdist > mindist)
+            continue;
+          const g2 = px2[1];
+          curdist += sqr2(g2 - g);
+          if (curdist > mindist)
+            continue;
+          const b2 = px2[2];
+          curdist += sqr2(b2 - b);
+          if (curdist > mindist)
+            continue;
+          mindist = curdist;
+          k = i;
+        }
+        return k;
+      }
+      function snapColorsToPalette(palette, knownColors, threshold = 5) {
+        if (!palette.length || !knownColors.length)
+          return;
+        const paletteRGB = palette.map((p) => p.slice(0, 3));
+        const thresholdSq = threshold * threshold;
+        const dim = palette[0].length;
+        for (let i = 0; i < knownColors.length; i++) {
+          let color2 = knownColors[i];
+          if (color2.length < dim) {
+            color2 = [color2[0], color2[1], color2[2], 255];
+          } else if (color2.length > dim) {
+            color2 = color2.slice(0, 3);
+          } else {
+            color2 = color2.slice();
+          }
+          const r = nearestColorIndexWithDistance(paletteRGB, color2.slice(0, 3), euclideanDistanceSquared);
+          const idx = r[0];
+          const distanceSq = r[1];
+          if (distanceSq > 0 && distanceSq <= thresholdSq) {
+            palette[idx] = color2;
+          }
+        }
+      }
+      function sqr2(a) {
+        return a * a;
+      }
+      function nearestColorIndex(colors, pixel, distanceFn = euclideanDistanceSquared) {
+        let minDist = Infinity;
+        let minDistIndex = -1;
+        for (let j = 0; j < colors.length; j++) {
+          const paletteColor = colors[j];
+          const dist2 = distanceFn(pixel, paletteColor);
+          if (dist2 < minDist) {
+            minDist = dist2;
+            minDistIndex = j;
+          }
+        }
+        return minDistIndex;
+      }
+      function nearestColorIndexWithDistance(colors, pixel, distanceFn = euclideanDistanceSquared) {
+        let minDist = Infinity;
+        let minDistIndex = -1;
+        for (let j = 0; j < colors.length; j++) {
+          const paletteColor = colors[j];
+          const dist2 = distanceFn(pixel, paletteColor);
+          if (dist2 < minDist) {
+            minDist = dist2;
+            minDistIndex = j;
+          }
+        }
+        return [minDistIndex, minDist];
+      }
+      function nearestColor(colors, pixel, distanceFn = euclideanDistanceSquared) {
+        return colors[nearestColorIndex(colors, pixel, distanceFn)];
+      }
+      function GIFEncoder(opt = {}) {
+        const { initialCapacity = 4096, auto = true } = opt;
+        const stream = createStream(initialCapacity);
+        const HSIZE = 5003;
+        const accum = new Uint8Array(256);
+        const htab = new Int32Array(HSIZE);
+        const codetab = new Int32Array(HSIZE);
+        let hasInit = false;
+        return {
+          reset() {
+            stream.reset();
+            hasInit = false;
+          },
+          finish() {
+            stream.writeByte(constants_default.trailer);
+          },
+          bytes() {
+            return stream.bytes();
+          },
+          bytesView() {
+            return stream.bytesView();
+          },
+          get buffer() {
+            return stream.buffer;
+          },
+          get stream() {
+            return stream;
+          },
+          writeHeader,
+          writeFrame(index, width, height, opts = {}) {
+            const {
+              transparent = false,
+              transparentIndex = 0,
+              delay = 0,
+              palette = null,
+              repeat = 0,
+              colorDepth = 8,
+              dispose = -1
+            } = opts;
+            let first = false;
+            if (auto) {
+              if (!hasInit) {
+                first = true;
+                writeHeader();
+                hasInit = true;
+              }
+            } else {
+              first = Boolean(opts.first);
+            }
+            width = Math.max(0, Math.floor(width));
+            height = Math.max(0, Math.floor(height));
+            if (first) {
+              if (!palette) {
+                throw new Error("First frame must include a { palette } option");
+              }
+              encodeLogicalScreenDescriptor(stream, width, height, palette, colorDepth);
+              encodeColorTable(stream, palette);
+              if (repeat >= 0) {
+                encodeNetscapeExt(stream, repeat);
+              }
+            }
+            const delayTime = Math.round(delay / 10);
+            encodeGraphicControlExt(stream, dispose, delayTime, transparent, transparentIndex);
+            const useLocalColorTable = Boolean(palette) && !first;
+            encodeImageDescriptor(stream, width, height, useLocalColorTable ? palette : null);
+            if (useLocalColorTable)
+              encodeColorTable(stream, palette);
+            encodePixels(stream, index, width, height, colorDepth, accum, htab, codetab);
+          }
+        };
+        function writeHeader() {
+          writeUTFBytes(stream, "GIF89a");
+        }
+      }
+      function encodeGraphicControlExt(stream, dispose, delay, transparent, transparentIndex) {
+        stream.writeByte(33);
+        stream.writeByte(249);
+        stream.writeByte(4);
+        if (transparentIndex < 0) {
+          transparentIndex = 0;
+          transparent = false;
+        }
+        var transp, disp;
+        if (!transparent) {
+          transp = 0;
+          disp = 0;
+        } else {
+          transp = 1;
+          disp = 2;
+        }
+        if (dispose >= 0) {
+          disp = dispose & 7;
+        }
+        disp <<= 2;
+        const userInput = 0;
+        stream.writeByte(0 | disp | userInput | transp);
+        writeUInt16(stream, delay);
+        stream.writeByte(transparentIndex || 0);
+        stream.writeByte(0);
+      }
+      function encodeLogicalScreenDescriptor(stream, width, height, palette, colorDepth = 8) {
+        const globalColorTableFlag = 1;
+        const sortFlag = 0;
+        const globalColorTableSize = colorTableSize(palette.length) - 1;
+        const fields2 = globalColorTableFlag << 7 | colorDepth - 1 << 4 | sortFlag << 3 | globalColorTableSize;
+        const backgroundColorIndex = 0;
+        const pixelAspectRatio = 0;
+        writeUInt16(stream, width);
+        writeUInt16(stream, height);
+        stream.writeBytes([fields2, backgroundColorIndex, pixelAspectRatio]);
+      }
+      function encodeNetscapeExt(stream, repeat) {
+        stream.writeByte(33);
+        stream.writeByte(255);
+        stream.writeByte(11);
+        writeUTFBytes(stream, "NETSCAPE2.0");
+        stream.writeByte(3);
+        stream.writeByte(1);
+        writeUInt16(stream, repeat);
+        stream.writeByte(0);
+      }
+      function encodeColorTable(stream, palette) {
+        const colorTableLength = 1 << colorTableSize(palette.length);
+        for (let i = 0; i < colorTableLength; i++) {
+          let color2 = [0, 0, 0];
+          if (i < palette.length) {
+            color2 = palette[i];
+          }
+          stream.writeByte(color2[0]);
+          stream.writeByte(color2[1]);
+          stream.writeByte(color2[2]);
+        }
+      }
+      function encodeImageDescriptor(stream, width, height, localPalette) {
+        stream.writeByte(44);
+        writeUInt16(stream, 0);
+        writeUInt16(stream, 0);
+        writeUInt16(stream, width);
+        writeUInt16(stream, height);
+        if (localPalette) {
+          const interlace = 0;
+          const sorted = 0;
+          const palSize = colorTableSize(localPalette.length) - 1;
+          stream.writeByte(128 | interlace | sorted | 0 | palSize);
+        } else {
+          stream.writeByte(0);
+        }
+      }
+      function encodePixels(stream, index, width, height, colorDepth = 8, accum, htab, codetab) {
+        lzwEncode_default(width, height, index, colorDepth, stream, accum, htab, codetab);
+      }
+      function writeUInt16(stream, short) {
+        stream.writeByte(short & 255);
+        stream.writeByte(short >> 8 & 255);
+      }
+      function writeUTFBytes(stream, text) {
+        for (var i = 0; i < text.length; i++) {
+          stream.writeByte(text.charCodeAt(i));
+        }
+      }
+      function colorTableSize(length3) {
+        return Math.max(Math.ceil(Math.log2(length3)), 1);
+      }
+      var src_default = GIFEncoder;
+    }
+  });
+
+  // desktop/third-person.js
+  var headHeight = 28;
+  var thirdView = [-0.9, 0.32, -1];
+  function standingShoulder(side) {
+    return new THREE.Vector3(side === "right" ? 5 : -5, 22, 0);
+  }
+  function fitSupport(anchor, target, shoulder, reach, bindSpan, scale2) {
+    const grip = target.clone().sub(anchor);
+    const span = grip.length();
+    const drift = Math.abs(span / scale2 - bindSpan);
+    if (drift >= 2 || span < 1e-5) return;
+    const axis = shoulder.clone().sub(anchor);
+    const distance2 = axis.length();
+    if (distance2 < 1e-5) return;
+    axis.divideScalar(distance2);
+    const miss = Math.max(Math.abs(distance2 - reach) - span, span - distance2 - reach);
+    let release = Math.max(drift, miss) / 2;
+    if (release >= 1) return;
+    const along = Math.max(-span, Math.min(span, (span * span + distance2 * distance2 - reach * reach) / (2 * distance2)));
+    const radial = grip.clone().addScaledVector(axis, -grip.dot(axis));
+    const band = Math.min(span, reach) / 8;
+    const radiusSq = radial.lengthSq();
+    if (radiusSq < band * band) {
+      const bias = band * (1 - radiusSq / (band * band)) ** 2;
+      radial.y -= bias * axis.z * axis.z;
+      radial.z -= bias;
+      radial.addScaledVector(axis, -radial.dot(axis));
+      release = Math.max(release, 1 - 4 * radial.length() / band);
+      if (release >= 1) return new THREE.Matrix4();
+    }
+    const fitted = radial.setLength(Math.sqrt(span * span - along * along)).addScaledVector(axis, along);
+    const turn = swingTo(grip.normalize(), fitted.normalize());
+    turn.slerp(new THREE.Quaternion(), release * release * (3 - 2 * release));
+    return new THREE.Matrix4().makeTranslation(anchor.x, anchor.y, anchor.z).multiply(new THREE.Matrix4().makeRotationFromQuaternion(turn)).multiply(new THREE.Matrix4().makeTranslation(-anchor.x, -anchor.y, -anchor.z));
+  }
+  function alignGrips(base, primary, support, palmX, bindSpan, scale2) {
+    const arm = support.matrix;
+    if (!new THREE.Vector3().setFromMatrixColumn(arm, 0).cross(new THREE.Vector3().setFromMatrixColumn(arm, 1)).lengthSq()) return;
+    const anchor = new THREE.Vector3(-palmX, 8, 0).applyMatrix4(primary.matrix);
+    const palm = new THREE.Vector3(palmX, 8, 0);
+    const turn = fitSupport(anchor, palm.clone().applyMatrix4(arm), standingShoulder(support.side), palm.length(), bindSpan, scale2);
+    if (turn) {
+      base.premultiply(turn);
+      arm.premultiply(turn);
+    }
+  }
+  function swingTo(from, to) {
+    const swing = new THREE.Quaternion();
+    if (from.dot(to) >= -0.999999) return swing.setFromUnitVectors(from, to);
+    if (Math.abs(from.x) > Math.abs(from.z)) swing.set(-from.y, from.x, 0, 0);
+    else swing.set(0, -from.z, from.y, 0);
+    return swing.normalize();
+  }
+  function solveShoulder(matrix, side, palmX, support = false) {
+    const shoulder = standingShoulder(side);
+    const palm = new THREE.Vector3(palmX, 8, 0);
+    const target = palm.clone().applyMatrix4(matrix);
+    const x = new THREE.Vector3().setFromMatrixColumn(matrix, 0).normalize();
+    const z = new THREE.Vector3().crossVectors(x, new THREE.Vector3().setFromMatrixColumn(matrix, 1)).normalize();
+    if (!z.lengthSq()) return null;
+    const rotation = new THREE.Matrix4().makeBasis(x, new THREE.Vector3().crossVectors(z, x), z);
+    const direction = target.clone().sub(shoulder);
+    if (support) {
+      const inward = side === "right" ? -direction.x : direction.x;
+      direction.z = Math.min(direction.z, -Math.max(0, inward, 2 - Math.abs(direction.y)));
+    }
+    const from = palm.clone().transformDirection(rotation);
+    if (direction.lengthSq() > 1e-10) {
+      rotation.premultiply(new THREE.Matrix4().makeRotationFromQuaternion(swingTo(from, direction.normalize())));
+    }
+    matrix.copy(rotation).setPosition(shoulder);
+    return palm.applyMatrix4(matrix).sub(target);
+  }
+  function addMannequin(scene, owned, arms, slim) {
+    function block(name, size2, position, color2) {
+      const geometry = new THREE.BoxGeometry(...size2);
+      const material = new THREE.MeshLambertMaterial({ color: color2 });
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.name = name;
+      mesh.position.set(...position);
+      scene.add(mesh);
+      owned.push(geometry, material);
+    }
+    block("head", [8, 8, 8], [0, headHeight, 0], 8886446);
+    block("body", [8, 12, 4], [0, 18, 0], 4478578);
+    for (const side of ["right", "left"]) {
+      const sign = side === "right" ? 1 : -1;
+      block(side + "_eye", [1.5, 0.75, 0.1], [sign * 2, 27.5, -4], 2570318);
+      block(side + "_leg", [4, 12, 4], [sign * 2, 6, 0], 3490652);
+      if (!arms.some((a) => a.side === side)) {
+        block(side + "_rest", [slim ? 3 : 4, 12, 4], [sign * (slim ? 5.5 : 6), 18, 0], 6649998);
+      }
+    }
+  }
+
+  // desktop/first-person.js
+  var mappingKey = "blockbench_new_first_person";
+  var units = 16;
+  var sides = ["right", "left"];
+  function vector(v, label3) {
+    if (!Array.isArray(v) || v.length !== 3 || !v.every((n) => Number.isFinite(n) && Math.abs(n) <= 1e6)) throw Error(`${label3} \u9700\u4E3A\u4E09\u4E2A\u6709\u9650\u6570 [x,y,z]\uFF0C\u5404\u8F74\u7EDD\u5BF9\u503C\u4E0D\u8D85\u8FC7 1000000`);
+    return [...v];
+  }
+  function fields(input, keys) {
+    if (!input || typeof input !== "object" || Array.isArray(input)) throw Error("\u624B\u81C2\u6620\u5C04\u53C2\u6570\u9700\u4E3A\u5BF9\u8C61");
+    for (const key of Object.keys(input)) if (!keys.includes(key)) throw Error(`\u624B\u81C2\u6620\u5C04\u672A\u77E5\u5B57\u6BB5 ${key}`);
+  }
+  function pose(position, degrees) {
+    const angles2 = degrees.map((n) => n * Math.PI / 180);
+    return new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(...angles2, "ZYX")).setPosition(...position);
+  }
+  function armBinding(side, input, project) {
+    const arm = typeof input === "string" ? { bone: input } : input;
+    fields(arm, ["bone", "grip", "rotation"]);
+    const matches = project.groups.filter((g) => g.name === arm.bone || g.uuid === arm.bone);
+    if (!arm.bone || matches.length !== 1) throw Error(`${side} \u9AA8\u9ABC\u7F3A\u5931\u6216\u91CD\u540D\uFF0C\u8BF7\u6309\u552F\u4E00\u9AA8\u540D\u6216 UUID \u91CD\u65B0\u7ED1\u5B9A`);
+    const group = matches[0];
+    if (!/^[-a-zA-Z0-9_.]{1,128}$/.test(group.name) || project.groups.some((g) => g !== group && g.name === group.name)) throw Error(`${side} \u9700\u8981\u552F\u4E00 GeckoLib \u9AA8\u540D\uFF08\u5B57\u6BCD\u3001\u6570\u5B57\u3001-_.\uFF09`);
+    for (let g = group; g && g !== "root"; g = g.parent) if (g.export === false) throw Error(`${side} \u9AA8\u9ABC\u6216\u7236\u7EC4\u672A\u542F\u7528\u5BFC\u51FA`);
+    const binding = { bone: group.uuid };
+    let grip;
+    if (arm.grip !== void 0) {
+      binding.grip = vector(arm.grip, `${side}.grip`);
+      binding.rotation = vector(arm.rotation ?? [0, 0, 0], `${side}.rotation`);
+      grip = pose(binding.grip, binding.rotation);
+    } else {
+      if (arm.rotation !== void 0) throw Error(`${side}.rotation \u9700\u914D\u5408 grip \u4F7F\u7528`);
+      const cubes = project.elements.filter((e) => e.parent === group && e.type === "cube");
+      const [cube3] = cubes;
+      const [w, h, d] = cube3 ? cube3.to.map((v, i) => v - cube3.from[i]) : [];
+      if (cubes.length !== 1 || ![3, 4].some((n) => Math.abs(n - w) < 1e-6) || Math.abs(h - 12) > 1e-6 || Math.abs(d - 4) > 1e-6 || cube3.inflate || cube3.export === false) {
+        throw Error(`${side} \u9700\u4E00\u4E2A\u53EF\u5BFC\u51FA\u7684 4\uFF08\u6216 3\uFF09\xD712\xD74 \u7070\u6A21\u76D2\uFF0C\u5176\u4ED6\u6446\u6CD5\u8BF7\u6307\u5B9A {bone,grip,rotation}`);
+      }
+      const offset = cube3.origin.map((v, i) => v - group.origin[i]);
+      const palm = cube3.from.map((v, i) => (v + cube3.to[i]) / 2 - cube3.origin[i]);
+      palm[1] -= 4;
+      grip = pose(offset, cube3.rotation).multiply(new THREE.Matrix4().makeTranslation(...palm));
+    }
+    return { side, group, binding, grip };
+  }
+  function bindPoint({ group, grip }) {
+    const point2 = new THREE.Vector3().setFromMatrixPosition(grip);
+    for (let g = group; g && g !== "root"; g = g.parent) {
+      const parent = g.parent?.origin ?? [0, 0, 0];
+      const offset = g.origin.map((v, i) => v - parent[i]);
+      point2.applyMatrix4(pose(offset, g.rotation ?? [0, 0, 0]));
+    }
+    return point2;
+  }
+  function correction(adjust) {
+    fields(adjust, ["offset", "rotation", "scale"]);
+    if (!Object.keys(adjust).length) return;
+    const offset = vector(adjust.offset ?? [0, 0, 0], "adjust.offset");
+    const rotation = vector(adjust.rotation ?? [0, 0, 0], "adjust.rotation");
+    const scale2 = adjust.scale ?? 1;
+    if (!Number.isFinite(scale2) || scale2 < 0.01 || scale2 > 100) throw Error("adjust.scale \u9700\u4E3A 0.01\u2013100 \u7684\u7B49\u6BD4\u7F29\u653E");
+    return { offset, rotation, scale: scale2 };
+  }
+  function correctionMatrix({ offset, rotation, scale: scale2 }) {
+    return pose(offset, rotation).scale(new THREE.Vector3().setScalar(scale2));
+  }
+  function adjusted(input, third, adjust) {
+    if (!input) throw Error("\u5C1A\u672A\u7ED1\u5B9A\u624B\u81C2\u6620\u5C04");
+    const key = third ? "thirdAdjust" : "firstAdjust";
+    fields(adjust, ["offset", "rotation", "scale"]);
+    const result = { ...input };
+    if (Object.keys(adjust).length) result[key] = { ...input[key], ...adjust };
+    else delete result[key];
+    return result;
+  }
+  function resolveMapping(project = Project, input = project[mappingKey]) {
+    if (project.format.id !== "geckolib_model") throw Error("\u624B\u81C2\u6620\u5C04\u9700\u8981 geckolib_model \u5DE5\u7A0B");
+    if (!input) throw Error('\u5C1A\u672A\u7ED1\u5B9A\u624B\u81C2\u6620\u5C04\uFF0C\u7528 bb_catalog(name="first_person") \u6216 bb_catalog(name="third_person") \u67E5\u770B\u53C2\u6570');
+    fields(input, [...sides, "eye", "rotation", "fov", "aspect", "slim", "sleeves", "primary", "firstAdjust", "thirdAdjust"]);
+    const { eye = [0, 8, 16], rotation = [0, 0, 0], fov = 70, aspect = 16 / 9, slim = false, sleeves = true } = input;
+    if (!Number.isFinite(fov) || fov < 1 || fov > 175) throw Error("\u5782\u76F4 fov \u9700\u4E3A 1\u2013175 \u5EA6");
+    if (!Number.isFinite(aspect) || aspect < 0.25 || aspect > 4) throw Error("aspect \u9700\u4E3A 0.25\u20134 \u7684\u5BBD\u9AD8\u6BD4");
+    if (typeof slim !== "boolean" || typeof sleeves !== "boolean") throw Error("slim \u548C sleeves \u9700\u4E3A\u5E03\u5C14\u503C");
+    const arms = sides.filter((side) => input[side] !== void 0).map((side) => armBinding(side, input[side], project));
+    if (!arms.length || new Set(arms.map((a) => a.group)).size !== arms.length) throw Error("\u8BF7\u7ED1\u5B9A right \u6216 left\uFF0C\u5DE6\u53F3\u81C2\u4E0D\u80FD\u5171\u7528\u540C\u4E00\u9AA8\u9ABC");
+    const primary = input.primary ?? arms[0].side;
+    if (!arms.some((a) => a.side === primary)) throw Error("primary \u9700\u4E3A\u5DF2\u7ED1\u5B9A\u7684\u7269\u7406\u4FA7 right \u6216 left");
+    const config = { eye: vector(eye, "eye"), rotation: vector(rotation, "rotation"), fov, aspect, slim, sleeves, primary };
+    for (const arm of arms) config[arm.side] = arm.binding;
+    const view = pose(config.eye, config.rotation).invert();
+    for (const key of ["firstAdjust", "thirdAdjust"]) if (input[key] !== void 0) {
+      const values = correction(input[key]);
+      if (values) config[key] = values;
+    }
+    const bindSpan = arms.length === 2 ? bindPoint(arms[0]).distanceTo(bindPoint(arms[1])) : void 0;
+    return { config, arms, view, project, bindSpan };
+  }
+  function armCenterX(arm, slim) {
+    return (arm.side === "right" ? -1 : 1) * (slim ? 0.5 : 1);
+  }
+  function armMatrix(arm, slim) {
+    const centerX = armCenterX(arm, slim);
+    return arm.grip.clone().scale(new THREE.Vector3(-1, -1, 1)).multiply(new THREE.Matrix4().makeTranslation(-centerX, -8, 0));
+  }
+  function blocks(matrix) {
+    return matrix.toArray().map((n, i) => {
+      const value = Math.fround(i >= 12 && i < 15 ? n / units : n);
+      if (!Number.isFinite(value)) throw Error("\u6620\u5C04\u77E9\u9635\u542B\u65E0\u6548\u6570\u503C\uFF0C\u8BF7\u68C0\u67E5\u5DE5\u7A0B\u5750\u6807");
+      return value;
+    });
+  }
+  function mappingInfo(mapping, third = false) {
+    const { config, arms, project } = mapping;
+    const info2 = { ...config };
+    for (const { side, group, binding, grip } of arms) {
+      info2[side] = { ...binding, bone: group.name, pivotToGrip: grip.toArray().map((v) => +v.toFixed(6)) };
+    }
+    if (third) {
+      if (project.model_3d && arms.every((a) => a.group.mesh)) {
+        const pose2 = mappedPose(mapping, true);
+        info2.thirdPerson = pose2.reference(pose2.sync());
+      } else info2.thirdPerson = { unavailable: "\u5F53\u524D\u9AA8\u67B6\u5C1A\u672A\u5C31\u7EEA\uFF0C\u8BF7\u5728\u6A21\u578B\u52A0\u8F7D\u540E\u91CD\u67E5" };
+    }
+    return JSON.stringify(info2);
+  }
+  function changeMapping(op, input, third = false) {
+    if (op !== "bind" && op !== "clear" && op !== "calibrate") throw Error("op \u53EF\u9009 bind\u3001clear\u3001show\u3001code\u3001preview\u3001calibrate");
+    const label3 = third ? "\u7B2C\u4E09\u4EBA\u79F0" : "\u7B2C\u4E00\u4EBA\u79F0";
+    if (op === "calibrate") {
+      fields(input, ["adjust"]);
+      if (!Project[mappingKey]) throw Error("\u5C1A\u672A\u7ED1\u5B9A\u624B\u81C2\u6620\u5C04");
+      if (input.adjust === void 0) throw Error("calibrate \u9700\u4F20 adjust\uFF0C\u91CD\u7F6E\u4EC5\u4F20 adjust:{}");
+      input = adjusted(Project[mappingKey], third, input.adjust);
+    }
+    if (op === "clear") fields(input, []);
+    const mapping = op === "clear" ? null : resolveMapping(Project, input);
+    if (Undo.current_save) throw Error("\u8BF7\u5148\u5B8C\u6210\u6216\u53D6\u6D88\u5F53\u524D\u7F16\u8F91");
+    Undo.initEdit({ [mappingKey]: true });
+    try {
+      if (mapping) Project[mappingKey] = mapping.config;
+      else delete Project[mappingKey];
+      Undo.finishEdit(op === "calibrate" ? `\u6821\u51C6${label3}\u6301\u7269` : mapping ? "\u7ED1\u5B9A\u624B\u81C2\u6620\u5C04" : "\u89E3\u9664\u624B\u81C2\u6620\u5C04");
+    } catch (error) {
+      if (Undo.current_save) Undo.cancelEdit(true);
+      throw error;
+    }
+    if (op === "calibrate") return { text: `\u5DF2${input[third ? "thirdAdjust" : "firstAdjust"] ? "\u6821\u51C6" : "\u91CD\u7F6E"}${label3}\uFF0C\u53E6\u4E00\u89C6\u89D2\u4E0E\u5173\u952E\u5E27\u4E0D\u53D8\u3002\u8BF7\u91CD\u65B0\u751F\u6210\u63A5\u5165\u4EE3\u7801\u3002
+${mappingInfo(mapping)}`, firstPersonPreview: { thirdPerson: true, columns: 1 } };
+    return mapping ? { text: `\u5DF2\u7ED1\u5B9A\u7B2C\u4E00\u3001\u7B2C\u4E09\u4EBA\u79F0 \xB7 ${mappingInfo(mapping)}
+first_person \u6216 third_person \u7684 op:"code" \u8FD4\u56DE\u540C\u4E00\u4EFD\u63A5\u5165\u4EE3\u7801\u3002\u7B2C\u4E09\u4EBA\u79F0\u53E6\u9700\u6CE8\u518C\u73A9\u5BB6\u5C42\uFF0C\u67E5 bb_catalog(name="third_person")\u3002`, firstPersonPreview: { thirdPerson: true, columns: 1 } } : { text: "\u5DF2\u89E3\u9664\u624B\u81C2\u6620\u5C04" };
+  }
+  function mappedPose({ project, config, arms: bindings, view, bindSpan }, third) {
+    const base = new THREE.Matrix4();
+    const toEye = third ? new THREE.Matrix4().makeTranslation(0, headHeight, 0).multiply(view) : view;
+    const toBlocks = new THREE.Matrix4().makeScale(1 / units, 1 / units, 1 / units);
+    const adjust = third ? config.thirdAdjust : config.firstAdjust;
+    const correction2 = adjust && correctionMatrix(adjust);
+    const arms = bindings.map((arm) => ({ ...arm, local: armMatrix(arm, config.slim), matrix: new THREE.Matrix4(), visible: true }));
+    if (third && arms[0].side !== config.primary) arms.reverse();
+    const primary = arms.find((arm) => arm.side === config.primary);
+    if (!third && adjust && adjust.scale !== 1) for (const arm of arms) {
+      const x = armCenterX(arm, config.slim);
+      arm.local.multiply(new THREE.Matrix4().makeTranslation(x, 8, 0)).scale(new THREE.Vector3().setScalar(1 / adjust.scale)).multiply(new THREE.Matrix4().makeTranslation(-x, -8, 0));
+    }
+    const anchor = new THREE.Vector3();
+    const local = new THREE.Matrix4();
+    function sync() {
+      const root = project.model_3d;
+      root.updateWorldMatrix(true, true);
+      base.copy(root.matrixWorld).invert().premultiply(toEye);
+      if (correction2) {
+        if (!primary.group.mesh) throw Error("\u4E3B\u63E1\u70B9\u9AA8\u5DF2\u5931\u6548\uFF0C\u8BF7\u91CD\u65B0\u7ED1\u5B9A");
+        anchor.setFromMatrixPosition(primary.grip).applyMatrix4(primary.group.mesh.matrixWorld).applyMatrix4(base);
+        local.makeTranslation(anchor.x, anchor.y, anchor.z).multiply(correction2);
+        base.premultiply(local.multiply(new THREE.Matrix4().makeTranslation(-anchor.x, -anchor.y, -anchor.z)));
+      }
+      if (!third) base.premultiply(toBlocks);
+      let gap;
+      for (const arm of arms) {
+        if (!arm.group.mesh || !project.groups.includes(arm.group)) throw Error(`${arm.side} \u624B\u81C2\u9AA8\u5DF2\u5931\u6548\uFF0C\u8BF7\u91CD\u65B0\u7ED1\u5B9A`);
+        arm.matrix.multiplyMatrices(base, arm.group.mesh.matrixWorld).multiply(arm.local);
+        if (third) {
+          const x = armCenterX(arm, config.slim);
+          if (arm !== primary && primary.visible) alignGrips(base, primary, arm, x, bindSpan, adjust?.scale ?? 1);
+          const delta = solveShoulder(arm.matrix, arm.side, x, arm !== primary);
+          arm.visible = !!delta;
+          if (delta && arm === primary) base.premultiply(local.makeTranslation(delta.x, delta.y, delta.z));
+          else if (delta) gap = delta.length();
+        }
+      }
+      return gap;
+    }
+    function reference(supportGapModelUnits) {
+      const inverse = project.model_3d.matrixWorld.clone().invert();
+      return {
+        space: "\u7AD9\u59FF\u73A9\u5BB6\u811A\u5E95\u539F\u70B9 \xB7 \u5217\u4E3B\u5E8F\uFF0C\u5E73\u79FB\u4E3A\u683C \xB7 \u4EC5\u4F9B\u6BD4\u5BF9\uFF0C\u52FF\u5199\u6B7B\u4E3A\u52A8\u753B",
+        itemRoot: blocks(base.clone().multiply(project.model_3d.matrixWorld)),
+        arms: arms.map((a) => ({
+          side: a.side,
+          bone: a.group.name,
+          sampledArm: blocks(inverse.clone().multiply(a.group.mesh.matrixWorld).multiply(a.local)),
+          matrix: a.visible ? blocks(a.matrix) : null
+        })),
+        bindSpanModelUnits: bindSpan,
+        supportGapModelUnits
+      };
+    }
+    return { arms, base, sync, reference };
+  }
+  function createMappedScene(project, third, adjust) {
+    const input = project[mappingKey];
+    const mapping = resolveMapping(project, adjust === void 0 ? input : adjusted(input, third, adjust));
+    const { slim, sleeves, fov, aspect } = mapping.config;
+    const pose2 = mappedPose(mapping, third);
+    const { arms } = pose2;
+    const scene = new THREE.Scene();
+    const camera = third ? new THREE.OrthographicCamera() : new THREE.PerspectiveCamera(fov, aspect, 0.05, 1024);
+    const items = /* @__PURE__ */ new Map();
+    const owned = [];
+    if (third) addMannequin(scene, owned, arms, slim);
+    for (const arm of arms) {
+      const x = armCenterX(arm, slim);
+      arm.model = new THREE.Group();
+      arm.model.matrixAutoUpdate = false;
+      scene.add(arm.model);
+      for (const sleeve of sleeves ? [false, true] : [false]) {
+        const extra = sleeve ? 0.5 : 0;
+        const geometry = new THREE.BoxGeometry((slim ? 3 : 4) + extra, 12 + extra, 4 + extra);
+        const material = new THREE.MeshLambertMaterial({ color: sleeve ? 4216436 : 7505570, transparent: sleeve, opacity: sleeve ? 0.34 : 1 });
+        const part = new THREE.Mesh(geometry, material);
+        part.position.set(x, 4, 0);
+        arm.model.add(part);
+        owned.push(geometry, material);
+      }
+    }
+    const light = new THREE.DirectionalLight(16775402, 0.95);
+    light.position.set(-4, 7, 3);
+    scene.add(light, new THREE.HemisphereLight(15791871, 10201277, 1.1));
+    function sync() {
+      const gap = pose2.sync();
+      for (const arm of arms) {
+        arm.model.matrix.copy(arm.matrix);
+        arm.model.visible = arm.visible;
+        arm.model.matrixWorldNeedsUpdate = true;
+      }
+      const live = /* @__PURE__ */ new Set();
+      for (const node of project.elements) {
+        const mesh = node.mesh;
+        if (!mesh?.isMesh || node.export === false || !mesh.visible || arms.some((a) => a.group === node.parent && node.type === "cube")) continue;
+        let parent = node.parent;
+        while (parent && parent !== "root" && parent.export !== false && parent.visibility !== false) parent = parent.parent;
+        if (parent && parent !== "root") continue;
+        live.add(node);
+        let copy = items.get(node);
+        if (!copy) {
+          copy = new THREE.Mesh(mesh.geometry, mesh.material);
+          copy.matrixAutoUpdate = false;
+          items.set(node, copy);
+          scene.add(copy);
+        }
+        copy.geometry = mesh.geometry;
+        copy.material = mesh.material;
+        copy.matrix.multiplyMatrices(pose2.base, mesh.matrixWorld);
+        copy.matrixWorldNeedsUpdate = true;
+      }
+      for (const [node, mesh] of items) if (!live.has(node)) {
+        scene.remove(mesh);
+        items.delete(node);
+      }
+      return gap;
+    }
+    return { scene, camera, sync, reference: pose2.reference, dispose() {
+      for (const resource of owned) resource.dispose();
+    } };
+  }
+
+  // desktop/third-person-code.js
+  function thirdPersonCode({ primary, right, left, firstAdjust, thirdAdjust }, first, third, span) {
+    const side = primary.toUpperCase();
+    const both = right && left;
+    const selected = [right && "right", left && "left"].filter(Boolean);
+    const parts = selected.flatMap((s) => [`parts.${s}Arm`, `parts.${s}Sleeve`]).join(", ");
+    return `    /** \u5728\u5BA2\u6237\u7AEF\u6A21\u7EC4\u6784\u9020\u9636\u6BB5\u8C03\u7528\u4E00\u6B21\uFF0C\u4F8B\u5982 {@code MappedItemRenderer.installThirdPerson(modBus)}\u3002 */
+    public static void installThirdPerson(IEventBus modBus) {
+        Map<PlayerRenderer, HandLayer> layers = new IdentityHashMap<>();
+        modBus.addListener((EntityRenderersEvent.AddLayers event) -> {
+            layers.clear();
+            for (var skin : event.getSkins()) {
+                PlayerRenderer renderer = event.getSkin(skin);
+                if (renderer == null || layers.containsKey(renderer)) continue;
+                HandLayer layer = new HandLayer(renderer);
+                if (renderer.addLayer(layer)) layers.put(renderer, layer);
+            }
+        });
+        NeoForge.EVENT_BUS.addListener(EventPriority.LOWEST, (RenderLivingEvent.Pre<?, ?> event) -> {
+            HandLayer layer = layers.get(event.getRenderer());
+            if (layer != null && event.getEntity() instanceof AbstractClientPlayer player) layer.begin(player);
+        });
+        NeoForge.EVENT_BUS.addListener((RenderPlayerEvent.Post event) -> {
+            HandLayer layer = layers.get(event.getRenderer());
+            if (layer != null && layer.player == event.getEntity()) layer.end();
+        });
+    }
+
+    /** \u5F53\u524D\u63A5\u7BA1\u7684\u73A9\u5BB6\u5C42\uFF0C\u4EC5\u6301\u6709\u5230\u672C\u6B21\u73A9\u5BB6\u6E32\u67D3\u7ED3\u675F\u3002 */
+    private HandLayer active;
+
+    /** \u73A9\u5BB6\u9ED8\u8BA4\u6301\u7269\u5C42\u4E0D\u91CD\u590D\u753B\u5DF2\u7ECF\u4EA4\u7ED9\u9644\u52A0\u5C42\u7684\u90A3\u4E00\u4E2A\u6808\u3002 */
+    @Override
+    public void renderByItem(ItemStack held, ItemDisplayContext context, PoseStack stack,
+                             MultiBufferSource buffers, int light, int overlay) {
+        if (active != null && active.held == held && context == ItemDisplayContext.THIRD_PERSON_${side}_HAND) return;
+${first ? `        try {
+            super.renderByItem(held, context, stack, buffers, light, overlay);
+        } finally {
+            firstModel = null;
+            firstRoot = null;
+        }` : "        super.renderByItem(held, context, stack, buffers, light, overlay);"}
+    }
+
+    /** \u6309\u7269\u7406\u4FA7\u5339\u914D\u6B63\u5728\u7ED8\u5236\u7684\u73A9\u5BB6\uFF0C\u4E0D\u4ECE\u672C\u5730\u73A9\u5BB6\u731C\u6301\u6709\u8005\u3002 */
+    private static final class HandLayer extends RenderLayer<AbstractClientPlayer, PlayerModel<AbstractClientPlayer>> {
+        private final PlayerRenderer renderer;
+        private final ModelPart[] managed;
+        private final boolean[] visible;
+        private AbstractClientPlayer player;
+        private ItemStack held;
+        private MappedItemRenderer<?> owner;
+
+        private HandLayer(PlayerRenderer renderer) {
+            super(renderer);
+            this.renderer = renderer;
+            var parts = renderer.getModel();
+            managed = new ModelPart[] { ${parts} };
+            visible = new boolean[managed.length];
+        }
+
+        /** \u539F\u7248\u80F8\u7532\u6709\u72EC\u7ACB\u624B\u81C2\uFF0C\u65E0\u6CD5\u53EA\u9690\u85CF\u76AE\u80A4\u6765\u66FF\u6362\uFF1B\u51B2\u7A81\u65F6\u6574\u5957\u4EA4\u56DE\u539F\u7248\u3002 */
+        private void begin(AbstractClientPlayer player) {
+            if (owner != null || player.isSpectator() || player.isInvisible() || !player.getItemBySlot(EquipmentSlot.CHEST).isEmpty()) return;
+            boolean main = player.getMainArm() == HumanoidArm.${side};
+            ItemStack item = main ? player.getMainHandItem() : player.getOffhandItem();
+${both ? `            if (!(main ? player.getOffhandItem() : player.getMainHandItem()).isEmpty()) return;
+` : ""}            if (item.isEmpty() || !(GeoRenderProvider.of(item).getGeoItemRenderer() instanceof MappedItemRenderer<?> mapping)
+                    || mapping.active != null) return;
+            this.player = player;
+            held = item;
+            owner = mapping;
+            mapping.active = this;
+            for (int i = 0; i < managed.length; i++) {
+                visible[i] = managed[i].visible;
+                managed[i].visible = false;
+            }
+        }
+
+        /** \u9644\u52A0\u5C42\u6B63\u5E38\u7ED8\u5236\u6216\u5916\u5C42\u53D6\u6D88\u540E\u6062\u590D\u539F\u6765\u6BCF\u4E2A\u90E8\u4EF6\u7684\u5F00\u5173\u3002 */
+        private void end() {
+            if (owner == null) return;
+            for (int i = 0; i < managed.length; i++) managed[i].visible = visible[i];
+            owner.active = null;
+            owner = null;
+            player = null;
+            held = null;
+        }
+
+        /** {@inheritDoc} */
+        @Override
+        public void render(PoseStack stack, MultiBufferSource buffers, int light, AbstractClientPlayer entity,
+                           float walk, float speed, float partial, float age, float yaw, float pitch) {
+            if (entity != player) return;
+            try {
+                owner.renderPlayerItem(stack, buffers, light);
+            } finally {
+                end();
+            }
+        }
+    }
+
+    /** \u4EC5\u9644\u52A0\u5C42\u8C03\u7528\uFF0C\u7ED5\u5F00\u5E38\u89C4\u6301\u7269\u8DEF\u5F84\u7684\u53BB\u91CD\u3002 */
+    private void renderPlayerItem(PoseStack stack, MultiBufferSource buffers, int light) {
+        try {
+            super.renderByItem(active.held, ItemDisplayContext.THIRD_PERSON_${side}_HAND, stack, buffers, light, OverlayTexture.NO_OVERLAY);
+        } finally {
+            thirdModel = null;
+            thirdRoot = null;
+        }
+    }
+
+    /** \u4EC5\u5728\u672C\u6B21\u73A9\u5BB6\u5C42\u7ED8\u5236\u671F\u95F4\u6301\u6709\uFF1B\u63A7\u5236\u5668\u5DF2\u6C42\u503C\u540E\u624D\u8BFB\u53D6\u9AA8\u59FF\u3002 */
+    private BakedGeoModel thirdModel;
+    private Matrix4f thirdRoot;
+    private Matrix4f primaryArm;
+${both ? "    private Matrix4f supportArm;\n" : ""}
+${first || third ? `    /** \u7269\u54C1\u4EE5\u672C\u5E27\u4E3B\u63E1\u70B9\u4E3A\u4E2D\u5FC3\uFF0C\u65BD\u52A0\u5404\u89C6\u89D2\u81EA\u5DF1\u7684\u521D\u59CB\u6821\u51C6\u3002 */
+    private Matrix4f adjustRoot(Matrix4f root, BakedGeoModel model, boolean slim, Matrix4f correction) {
+        Matrix4f arm = sampledArm(model, ${primary === "right"}, slim);
+        if (arm == null) return root;
+        Vector3f p = new Vector3f(${primary === "right" ? "-" : ""}(slim ? 0.5F : 1F), 8F, 0F).div(16F);
+        root.transformPosition(arm.transformPosition(p));
+        return new Matrix4f().translation(p).mul(correction).translate(-p.x, -p.y, -p.z).mul(root);
+    }
+` : ""}${first ? `
+    private BakedGeoModel firstModel;
+    private Matrix4f firstRoot;
+
+    private Matrix4f firstArm(BakedGeoModel model, boolean right, boolean slim) {
+        Matrix4f raw = sampledArm(model, right, slim);
+        if (raw == null || firstRoot == null) return null;
+        float x = (right ? -1F : 1F) * (slim ? 0.5F : 1F) / 16F;
+        return new Matrix4f(firstRoot).mul(raw).translate(x, 0.5F, 0)
+                .scale(${Math.fround(1 / firstAdjust.scale)}F).translate(-x, -0.5F, 0);
+    }
+` : ""}
+    /** \u6240\u6709\u9876\u5C42\u9AA8\u5171\u7528\u76F8\u540C\u7684\u6301\u7269\u77E9\u9635\uFF0C\u5B50\u9AA8\u4E0D\u91CD\u590D\u5E94\u7528\u3002 */
+    @Override
+    public void renderRecursively(PoseStack stack, T item, GeoBone bone, RenderType type, MultiBufferSource buffers,
+                                  VertexConsumer vertices, boolean repeat, float partial, int light, int overlay, int color) {
+        boolean root = ${first ? "(thirdModel != null || firstModel != null)" : "thirdModel != null"} && bone.getParent() == null;
+        if (root) {
+${first ? `            if (thirdModel == null && firstRoot == null) {
+                var player = Minecraft.getInstance().player;
+                boolean slim = player != null && player.getSkin().model() == PlayerSkin.Model.SLIM;
+                firstRoot = adjustRoot(view(), firstModel, slim, ${first});
+            }
+` : ""}            if (thirdModel != null && thirdRoot == null) solvePlayer();
+            stack.pushPose();
+            stack.mulPose(${first ? "thirdModel == null ? firstRoot : thirdRoot" : "thirdRoot"});
+        }
+        try {
+            super.renderRecursively(stack, item, bone, type, buffers, vertices, repeat, partial, light, overlay, color);
+        } finally {
+            if (root) stack.popPose();
+        }
+    }
+
+    /** \u4E0E\u9884\u89C8\u5171\u7528\u5934\u90E8\u53C2\u8003\u70B9\uFF1B\u7B2C\u4E00\u4EBA\u79F0\u7126\u8DDD\u4E0D\u53C2\u4E0E\u7B2C\u4E09\u4EBA\u79F0\u3002 */
+    private void solvePlayer() {
+        var parts = active.renderer.getModel();
+        boolean slim = active.player.getSkin().model() == PlayerSkin.Model.SLIM;
+        thirdRoot = new Matrix4f().translation(0, (${headHeight}F - parts.head.y) / 16F, 0).mul(view());
+${third ? `        thirdRoot = adjustRoot(thirdRoot, thirdModel, slim, ${third});
+` : ""}        Vector3f offset = new Vector3f();
+        primaryArm = shoulder(parts.${primary}Arm, ${primary === "right"}, slim, offset);
+        thirdRoot.translateLocal(offset);
+${both ? `        supportArm = shoulder(parts.${primary === "right" ? "left" : "right"}Arm, ${primary !== "right"}, slim, new Vector3f());
+` : ""}    }
+
+    /** \u628A\u80A9\u8180\u56FA\u5B9A\u5728\u5F53\u524D\u73A9\u5BB6\u7684\u5B9E\u9645\u80A9\u8F74\uFF0C\u8FD4\u56DE\u539F\u957F\u76F4\u81C2\u7684\u59FF\u6001\u548C\u638C\u5FC3\u4FEE\u6B63\u91CF\u3002 */
+    private Matrix4f shoulder(ModelPart part, boolean right, boolean slim, Vector3f offset) {
+        Matrix4f raw = sampledArm(thirdModel, right, slim);
+        if (raw == null) return null;
+        Vector3f pivot = new Vector3f(-part.x, 24F - part.y, part.z).div(16F);
+        Vector3f palm = new Vector3f((right ? -1F : 1F) * (slim ? 0.5F : 1F), 8F, 0F).div(16F);
+        Matrix4f world = new Matrix4f(thirdRoot).mul(raw);
+${both ? `        boolean support = ${primary === "right" ? "!right" : "right"};
+        if (support && primaryArm != null && world.getColumn(0, new Vector3f()).cross(world.getColumn(1, new Vector3f())).lengthSquared() > 0F) {
+            Vector3f anchor = primaryArm.transformPosition(new Vector3f(-palm.x, palm.y, 0));
+            Vector3f target = world.transformPosition(new Vector3f(palm));
+            Matrix4f turn = fitSupport(anchor, target, pivot, palm.length(), ${span}F, ${Math.fround(thirdAdjust?.scale ?? 1)}F);
+            if (turn != null) {
+                thirdRoot.mulLocal(turn);
+                world.mulLocal(turn);
+            }
+        }
+` : ""}        return solveShoulder(world, pivot, palm, offset, ${both ? "support" : "false"});
+    }
+
+${both ? `    /**
+     * \u5728\u53CC\u624B\u53EF\u8FBE\u7684\u4EA4\u5706\u4E0A\u62DF\u5408\u63E1\u70B9\uFF1B\u8FD1\u5171\u7EBF\u65F6\u7A33\u5B9A\u9009\u5411\uFF0C\u677E\u624B\u6216\u65B9\u5411\u62B5\u6D88\u65F6\u5E73\u6ED1\u51CF\u5F31\u4FEE\u6B63\u3002
+     * @return \u7ED5\u4E3B\u638C\u7684\u521A\u6027\u4FEE\u6B63\uFF1B\u5DF2\u677E\u5F00\u6216\u8DDD\u79BB\u9000\u5316\u65F6\u8FD4\u56DE {@code null}
+     */
+    static Matrix4f fitSupport(Vector3f anchor, Vector3f target, Vector3f shoulder, float reach, float bindSpan, float scale) {
+        Vector3f grip = new Vector3f(target).sub(anchor);
+        float span = grip.length();
+        float drift = Math.abs(span / scale - bindSpan);
+        if (drift >= 2F / 16F || span < 1E-5F / 16F) return null;
+        Vector3f axis = new Vector3f(shoulder).sub(anchor);
+        float distance = axis.length();
+        if (distance < 1E-5F / 16F) return null;
+        axis.div(distance);
+        float miss = Math.max(Math.abs(distance - reach) - span, span - distance - reach);
+        float release = Math.max(drift, miss) / (2F / 16F);
+        if (release >= 1F) return null;
+        float along = Math.clamp((span * span + distance * distance - reach * reach) / (2F * distance), -span, span);
+        Vector3f radial = new Vector3f(grip).fma(-grip.dot(axis), axis);
+        // \u504F\u597D\u5411\u524D\uFF0C\u63A5\u8FD1\u524D\u540E\u8F74\u65F6\u9010\u6E10\u504F\u5411\u4E0B\u65B9\u3002\u4E0E\u9884\u89C8\u4E00\u6837\u53EA\u4F7F\u7528\u5F53\u524D\u59FF\u6001\u3002
+        final float band = Math.min(span, reach) / 8F;
+        final float radiusSq = radial.lengthSquared();
+        if (radiusSq < band * band) {
+            final float weight = 1F - radiusSq / (band * band);
+            final float bias = band * weight * weight;
+            radial.y -= bias * axis.z * axis.z;
+            radial.z -= bias;
+            radial.fma(-radial.dot(axis), axis);
+            // \u907F\u514D\u5C06\u62B5\u6D88\u540E\u7684\u5FAE\u5C0F\u5411\u91CF\u653E\u5927\u5230\u4EA4\u5706\u534A\u5F84\u3002
+            release = Math.max(release, 1F - 4F * radial.length() / band);
+            if (release >= 1F) return new Matrix4f();
+        }
+        Vector3f fitted = radial.normalize((float) Math.sqrt(span * span - along * along)).fma(along, axis);
+        Quaternionf turn = swingTo(grip.normalize(), fitted.normalize());
+        turn.slerp(new Quaternionf(), release * release * (3F - 2F * release));
+        return new Matrix4f().translation(anchor).rotate(turn).translate(-anchor.x, -anchor.y, -anchor.z);
+    }
+
+` : ""}    /** \u4E24\u5355\u4F4D\u65B9\u5411\u95F4\u7684\u6700\u77ED\u5F27\uFF1B\u53CD\u5411\u5171\u7EBF\u65F6\u4E0E\u9884\u89C8\u9009\u53D6\u76F8\u540C\u7684\u8F6C\u8F74\u3002 */
+    private static Quaternionf swingTo(Vector3f from, Vector3f to) {
+        if (from.dot(to) >= -0.999999F) return new Quaternionf().rotationTo(from, to);
+        return (Math.abs(from.x) > Math.abs(from.z) ? new Quaternionf(-from.y, from.x, 0, 0)
+                : new Quaternionf(0, -from.z, from.y, 0)).normalize();
+    }
+
+    /** \u6B63\u4EA4\u5316\u53BB\u9664\u526A\u5207\uFF0C\u6700\u77ED\u5F27\u6446\u5411\u63E1\u70B9\uFF0C\u4FDD\u6301\u8F74\u5411\u626D\u8F6C\u3002\u957F\u5EA6\u5355\u4F4D\u4E3A\u683C\u3002 */
+    static Matrix4f solveShoulder(Matrix4f raw, Vector3f pivot, Vector3f palm, Vector3f offset, boolean support) {
+        Vector3f target = raw.transformPosition(new Vector3f(palm));
+        Vector3f x = raw.getColumn(0, new Vector3f());
+        Vector3f z = new Vector3f(x).cross(raw.getColumn(1, new Vector3f()));
+        if (z.lengthSquared() == 0F) return null;
+        x.normalize();
+        z.normalize();
+        Vector3f y = new Vector3f(z).cross(x);
+        Matrix4f pose = new Matrix4f().set3x3(new Matrix3f(x, y, z));
+        Vector3f to = new Vector3f(target).sub(pivot);
+        if (support) {
+            float inward = palm.x < 0F ? -to.x : to.x;
+            to.z = Math.min(to.z, -Math.max(Math.max(0F, inward), 2F / 16F - Math.abs(to.y)));
+        }
+        if (to.lengthSquared() > 1E-10F / 256F) {
+            Vector3f from = pose.transformDirection(new Vector3f(palm)).normalize();
+            pose.rotateLocal(swingTo(from, to.normalize()));
+        }
+        pose.setTranslation(pivot);
+        pose.transformPosition(palm, offset).sub(target);
+        return pose;
+    }
+`;
+  }
+
+  // desktop/mapping-help.js
+  var mappingTarget = { minecraft: "1.21.1", loader: "neoforge", mappings: "mojmap", geckolib: "4.8.4" };
+  function guide(name, details) {
+    return `GeckoLib ${name === "third_person" ? "\u7B2C\u4E09\u4EBA\u79F0" : "\u7B2C\u4E00\u4EBA\u79F0"}\u624B\u81C2\u6620\u5C04 \xB7 geckolib_model\u3002first_person \u4E0E third_person \u5171\u7528\u7ED1\u5B9A\u548C\u4EE3\u7801\uFF0C\u4E0D\u91CD\u590D\u7ED1\u5B9A\u6216\u5B89\u88C5\u3002
+\u5DF2\u6709\u7ED1\u5B9A\uFF1Abb_call(name="${name}",args:{op:"show"}) \u67E5\u9AA8\u540D\u3001\u8F74\u5230\u63E1\u70B9\u77E9\u9635\u3001\u955C\u5934\u4E0E firstAdjust/thirdAdjust\u3002\u63A5\u5165\u65F6\u5355\u72EC\u8C03\u7528 bb_call(name="${name}",args:${JSON.stringify({ op: "code", ...mappingTarget })})\uFF0C\u6362\u6210\u76EE\u6807\u7248\u672C\u3002show/code/preview \u53EA\u8BFB\uFF0C\u4E0D\u4F20 revision\u3002
+\u53EA\u8C03\u672C\u89C6\u89D2\uFF1A\u5148 bb_call(name="${name}",args:{op:"preview",adjust:{scale:${name === "third_person" ? "0.75" : "1.2"}},${name === "third_person" ? "firstPerson" : "thirdPerson"}:true,animation_id:"\u52A8\u753B\u540D",times:[0]}) \u8BD5\u6446\u5BF9\u7167\uFF0C\u4E0D\u843D\u76D8\u3002\u6838\u5BF9\u63A5\u89E6\u548C\u590D\u4F4D\u540E\uFF0C\u540C\u540D\u8C03\u7528\u4F20\u6700\u65B0 revision\u3001args:{op:"calibrate",adjust:{scale:${name === "third_person" ? "0.75" : "1.2"}}}\u3002adjust \u53EF\u586B scale\uFF080.01\u2013100 \u7EDD\u5BF9\u500D\u7387\uFF09\u3001offset:[x,y,z]\u3001rotation:[x,y,z]\u3002\u53EA\u6539\u6240\u4F20\u5B57\u6BB5\uFF0Cadjust:{} \u91CD\u7F6E\u672C\u89C6\u89D2\u3002\u522B\u7528\u91CD\u7ED1\u6216\u6539\u5171\u7528\u8F68\u9053\u8865\u507F\u5355\u4E2A\u89C6\u89D2\u3002
+\u6BCF\u5E27\u4EE5\u5F53\u524D primary \u63E1\u70B9\u4E3A\u4E2D\u5FC3\u7B49\u6BD4\u7F29\u653E\u7269\u54C1\u3001\u65CB\u8F6C\uFF08ZYX \u5EA6\uFF09\u518D\u504F\u79FB\uFF08\u6A21\u578B\u5355\u4F4D\uFF09\u3002\u771F\u624B\u4E0D\u968F\u7269\u54C1\u500D\u7387\u7F29\u653E\u3002\u521D\u59CB\u7ED1\u5B9A\u4E5F\u53EF\u7ED9 firstAdjust \u548C thirdAdjust\u3002\u6821\u51C6\u540E\u91CD\u65B0\u5BFC\u51FA\u4EE3\u7801\u3002
+\u6620\u5C04\u89C6\u89D2\u4E0E rig:true \u4E92\u65A5\u3002\u67E5\u9AA8\u67B6\u8BF7\u7528\u76F8\u540C animation_id\u3001times \u5355\u72EC\u8C03\u7528 bb_render(rig:true)\uFF0C\u4E0D\u4F20 firstPerson\u3001thirdPerson\u3002
+\u9ED8\u8BA4\u7248\u672C\u63A5\u5165\uFF1A\u6301\u7269\u65F6\u6700\u7EC8\u9009\u4E2D\u7684\u7269\u54C1\u6A21\u578B\uFF08\u542B overrides \u5206\u652F\uFF09\u987B\u542F\u7528\u81EA\u5B9A\u4E49\u6E32\u67D3\uFF0C\u5982 {"parent":"builtin/entity"}\u3002\u666E\u901A item/generated \u6216 item/handheld \u4F1A\u7ED5\u8FC7\u7B2C\u4E00\u4EBA\u79F0\u6E32\u67D3\u5668\uFF0C\u7B2C\u4E09\u4EBA\u79F0\u53EF\u80FD\u91CD\u590D\u7ED8\u5236\u3002
+${details}
+\u9ED8\u8BA4\u7EC4\u5408\u8F93\u51FA\u542B\u4E24\u4E2A\u89C6\u89D2\u7684\u5B8C\u6574 Java 21 \u7C7B\uFF0C\u4E5F\u53EF bb_export(codec:"${name}_java",path:"MappedItemRenderer.java")\u3002\u5176\u4ED6\u7EC4\u5408\u6309 code \u56DE\u4F20\u7684\u5DE5\u7A0B\u77E9\u9635\u548C\u4F2A\u4EE3\u7801\u9002\u914D\uFF0C\u522B\u7528\u9ED8\u8BA4\u7248\u672C\u5BFC\u51FA\u66FF\u4EE3\u3002\u9AA8\u540D\u3001\u63E1\u70B9\u3001\u955C\u5934\u6216\u7ED1\u5B9A\u8BBE\u7F6E\u53D8\u52A8\u540E\u91CD\u65B0\u751F\u6210\u3002
+\u672A\u7ED1\u5B9A\u624D\u7528 bb_call(name="${name}",revision:\u6700\u65B0\u7248\u672C,args:{op:"bind",right:"arm_r",left:"arm_l",primary:"right",eye:[0,8,16],rotation:[0,0,0],fov:70,aspect:1.7777777777777777,slim:false,sleeves:true})\u3002\u5355\u624B\u53EA\u586B\u53C2\u4E0E\u4FA7\uFF0Cprimary \u9ED8\u8BA4\u53D6\u5DF2\u7ED1\u5B9A\u4FA7\uFF08\u53CC\u624B\u9ED8\u8BA4 right\uFF09\uFF0C\u6307\u7269\u7406\u4FA7\u800C\u975E\u4E3B\u526F\u624B\u69FD\u3002\u91CD\u7ED1\u6574\u7EC4\u66FF\u6362\uFF1B{op:"clear"} \u9700 revision\uFF0C\u89E3\u9664\u4E24\u89C6\u89D2\u3002
+right/left \u586B\u552F\u4E00\u9AA8\u540D\u6216 UUID\uFF1B\u4E13\u7528\u9AA8\u76F4\u5C5E\u4E00\u4E2A 4\uFF08\u7EC6\u81C2 3\uFF09\xD712\xD74 \u65E0\u81A8\u80C0\u7070\u6A21\u76D2\uFF0C\u76D2\u5C40\u90E8 -Y \u6307\u5411\u624B\u638C\uFF0C\u81EA\u52A8\u53D6\u672B 4 \u5355\u4F4D\u4E2D\u5FC3\u3002\u975E\u6807\u51C6\u6446\u6CD5\u7528 {bone,grip:[x,y,z],rotation?:[x,y,z]}\uFF0C\u63E1\u70B9\u76F8\u5BF9\u9AA8\u8F74\uFF0C\u65CB\u8F6C\u4ECE\u81C2\u5C40\u90E8\u5230\u9AA8\u5C40\u90E8\u3002\u4FDD\u7559\u4EE3\u7406\u9AA8\u3001\u76D2\u548C\u8F68\u9053\uFF0C\u53EA\u8DF3\u8FC7\u5176\u76F4\u5C5E\u76D2\u7684\u7ED8\u5236\uFF0C\u7269\u54C1\u653E\u5B50\u9AA8\u6216\u72EC\u7ACB\u9AA8\u3002
+eye \u662F\u6A21\u578B\u5750\u6807\uFF0816 \u5355\u4F4D/\u683C\uFF0C+X \u53F3\u3001+Y \u4E0A\u3001-Z \u524D\uFF09\uFF0Crotation \u4E3A ZYX \u6B27\u62C9\u89D2\uFF08\u5EA6\uFF09\u3002\u5782\u76F4 fov 1\u2013175\xB0\uFF0Caspect \u5BBD/\u9AD8 0.25\u20134\u3002bb_motion \u81EA\u52A8\u9644\u4E24\u89C6\u89D2\u53C2\u8003\u56FE\u3002`;
+  }
+  var mappingHelp = {
+    first_person: guide("first_person", `\u7269\u54C1 createGeoRenderer \u4E2D\u63A5\u5165 MappedItemRenderer.provider(\u5B9E\u9645 GeoModel)\u3002\u751F\u6210\u7C7B\u5DF2\u62B5\u6D88\u5916\u5C42\u6301\u7269\u53D8\u6362\uFF0C\u4E0D\u518D\u53E0\u52A0\u5C55\u793A\u504F\u79FB\u3002bb_render(firstPerson:true) \u56FA\u5B9A\u955C\u5934\uFF0C\u7784\u51C6\u3001\u51FB\u53D1\u524D\u540E\u52A0\u5BC6 times \u67E5\u51C6\u661F\u3002\u4EE5\u76F8\u540C\u753B\u5E45\u3001\u81C2\u578B\u548C\u5DF2\u6C42\u503C\u9AA8\u59FF\u5BF9\u7167\u3002\u7B2C\u4E09\u4EBA\u79F0\u73A9\u5BB6\u5C42\u6CE8\u518C\u4E0E\u80A9\u8F74\u6821\u51C6\u67E5 bb_catalog(name="third_person")\u3002`),
+    third_person: guide("third_person", `\u9ED8\u8BA4\u7EC4\u5408\u63A5\u5165\uFF1A\u7269\u54C1 createGeoRenderer \u4E2D\u8C03\u7528 consumer.accept(MappedItemRenderer.provider(\u5B9E\u9645 GeoModel))\uFF0C\u518D\u5728\u5BA2\u6237\u7AEF\u6A21\u7EC4\u6784\u9020\u9636\u6BB5\u8C03\u7528\u4E00\u6B21 MappedItemRenderer.installThirdPerson(modBus)\uFF0C\u4F20\u6A21\u7EC4\u4E8B\u4EF6\u603B\u7EBF\u3002\u53EA\u6CE8\u518C\u7269\u54C1\u6E32\u67D3\u5668\u4E0D\u4F1A\u542F\u7528\u73A9\u5BB6\u5C42\u3002\u6CBF\u7528\u539F\u63A7\u5236\u5668\uFF0C\u52FF\u91CD\u590D\u753B\u624B\u6216\u7269\u54C1\uFF0C\u52FF\u518D\u5957 translateToHand\u3001\u7269\u54C1\u5C55\u793A\u4F4D\u6216\u7B2C\u4E00\u4EBA\u79F0\u6295\u5F71\u3002
+\u5BF9\u7167\uFF1Abb_render(thirdPerson:true,animation_id:"\u52A8\u753B\u540D",times:[0],views:{front:[0,0,-1],side:[1,0,0]})\u3002\u540C\u5E27\u540C\u81C2\u578B\u68C0\u67E5\u3002\u53CC\u624B\u540C\u63E1\u65F6\u9501\u5B9A primary \u638C\u5FC3\uFF0C\u518D\u7ED5\u4E3B\u638C\u5FAE\u8C03\u7269\u54C1\u671D\u5411\uFF0C\u4F7F\u53E6\u4E00\u63E1\u70B9\u4E5F\u843D\u5728\u539F\u957F\u76F4\u81C2\u7684\u53EF\u8FBE\u8303\u56F4\u3002\u539F\u9AA8\u59FF\u7684\u638C\u8DDD\u504F\u79BB\u7ED1\u5B9A\u638C\u8DDD bindSpanModelUnits \u65F6\u5E73\u6ED1\u89E3\u9664\u62DF\u5408\uFF0C\u504F\u5DEE\u8FBE 2 \u6A21\u578B\u5355\u4F4D\u540E\u7531\u64CD\u4F5C\u624B\u5355\u72EC\u8DDF\u968F\uFF1B\u53EA\u5728\u5E94\u63A5\u89E6\u65F6\u68C0\u67E5\u63E1\u70B9\u504F\u5DEE\u3002\u5355\u81C2\u4E0D\u63A5\u7BA1\u53E6\u4E00\u624B\u3002\u9ED8\u8BA4\u4EE3\u7801\u5728\u65C1\u89C2\u3001\u9690\u8EAB\u3001\u80F8\u7532\u69FD\u975E\u7A7A\u6216\u53CC\u81C2\u65F6\u53E6\u4E00\u624B\u6709\u7269\u54C1\u7684\u60C5\u51B5\u4E0B\u4E0D\u63A5\u7BA1\u3002
+\u6821\u6B63\u5728\u80A9\u8F74\u89E3\u7B97\u524D\u751F\u6548\uFF0Coffset \u63A7\u5236\u4F38\u624B\u65B9\u5411\uFF0C\u4E0D\u80FD\u7A81\u7834\u81C2\u957F\u3002\u8F85\u52A9\u81C2\u9650\u5236\u5411\u540E\u6216\u7A7F\u8FC7\u8EAB\u4F53\u5185\u6536\uFF1B\u76EE\u6807\u4E0D\u53EF\u8FBE\u4ECD\u62A5\u539F\u59CB\u6B8B\u5DEE\u3002\u63E1\u70B9\u504F\u540E\u65F6\u5148\u68C0\u67E5\u7B2C\u4E09\u4EBA\u79F0\u6BD4\u4F8B\u3001\u65B9\u5411\u548C\u4F4D\u7F6E\u3002
+show.thirdPerson \u53D6\u7F16\u8F91\u5668\u5F53\u524D\u59FF\u6001\uFF1B\u6307\u5B9A\u5E27\u7528 preview \u52A0 matrices:true\uFF08\u6700\u591A 3 \u5E27\uFF0C\u7701\u7565 adjust \u7528\u5DF2\u4FDD\u5B58\u914D\u7F6E\uFF09\u3002\u6309\u540C\u4E00\u52A8\u753B\u65F6\u523B\u5148\u6838\u5BF9 arms[].sampledArm \u4E0E\u6E38\u620F sampledArm \u7684\u8F93\u5165\u9AA8\u59FF\uFF0C\u518D\u6838\u5BF9 itemRoot \u4E0E solvePlayer \u540E\u7684 thirdRoot\u3001arms[].matrix \u4E0E primaryArm / supportArm\u3002\u77E9\u9635\u5217\u4E3B\u5E8F\uFF0C\u5E73\u79FB\u4E3A\u683C\u3002\u524D\u8005\u4E0D\u7B26\u67E5\u52A8\u753B\u6C42\u503C\u4E0E\u9AA8\u540D\uFF0C\u540E\u8005\u4E0D\u7B26\u67E5\u6821\u51C6\u3001\u80A9\u4F4D\u548C\u81C2\u578B\uFF1B\u90FD\u76F8\u7B26\u518D\u67E5\u7236\u6808\u548C\u91CD\u590D\u53D8\u6362\u3002\u52FF\u628A\u89C2\u5BDF\u7528\u7684 views \u6216\u67D0\u5E27\u77E9\u9635\u5199\u8FDB\u52A8\u753B\u3002`)
+  };
+  var mappingCodecs = Object.keys(mappingHelp).map((name) => `${name}_java`);
+
+  // desktop/first-person-code.js
+  function javaMatrix(values) {
+    const rows = [0, 4, 8, 12].map((i) => values.slice(i, i + 4).map((n) => `${n}F`).join(", "));
+    return `new Matrix4f(
+                ${rows.join(",\n                ")})`;
+  }
+  function mappingCode({ config, arms, view, bindSpan }, options2 = {}) {
+    const target = { ...mappingTarget };
+    for (const [key, value] of Object.entries(options2)) {
+      if (!Object.hasOwn(mappingTarget, key) || typeof value !== "string" || !/^[\w.+-]{1,64}$/.test(value)) throw Error(`\u76EE\u6807\u53C2\u6570 ${key} \u65E0\u6548\uFF0C\u8BF7\u7528 minecraft\u3001loader\u3001mappings\u3001geckolib \u7248\u672C\u6216\u6807\u8BC6\u5B57\u7B26\u4E32`);
+      target[key] = value.toLowerCase();
+    }
+    const root = blocks(view);
+    const first = config.firstAdjust && blocks(correctionMatrix(config.firstAdjust));
+    const third = config.thirdAdjust && blocks(correctionMatrix(config.thirdAdjust));
+    const span = arms.length === 2 ? Math.fround(bindSpan / units) : void 0;
+    const focal = 1 / Math.tan(config.fov * Math.PI / 360);
+    const parts = arms.map((arm) => ({
+      name: arm.group.name,
+      side: arm.side,
+      wide: blocks(armMatrix(arm, false)),
+      slim: blocks(armMatrix(arm, true))
+    }));
+    if (Object.keys(mappingTarget).some((k) => target[k] !== mappingTarget[k])) {
+      return `\u63A5\u5165\u4F2A\u4EE3\u7801\uFF08\u672A\u9002\u914D\u76EE\u6807 ${JSON.stringify(target)}\uFF0C\u975E Java \u6E90\u7801\uFF09
+\u77E9\u9635\u6309\u5217\u5B58\u50A8\uFF0C\u5217\u5411\u91CF\uFF0C\u5355\u4F4D\u683C\uFF1B+X \u53F3\u3001+Y \u4E0A\u3001-Z \u524D\u3002Geo \u6A21\u578B\u6309 Blockbench \u8F74\u5411\u89E3\u7801\u3002
+view = ${JSON.stringify(root)}
+arms = ${JSON.stringify(parts)}
+\u6240\u6709\u89C6\u89D2\uFF1A\u53EA\u8DF3\u8FC7 arms \u4E2D\u540C\u540D\u9AA8\u7684\u76F4\u5C5E\u7070\u6A21\u76D2\uFF1B\u7EE7\u7EED\u91C7\u6837\u8F68\u9053\u548C\u904D\u5386\u5B50\u9AA8\u3002\u4EE5\u4E0B B\u3001A \u6BCF\u5E27\u5728\u63A7\u5236\u5668\u6DF7\u5408\u5B8C\u6210\u540E\u8BA1\u7B97\uFF0C\u4E24\u4E2A\u5206\u652F\u72EC\u7ACB\u3002
+B(arm) = \u4ECE\u6839\u5230 arm.name \u9010\u9AA8\u7D2F\u4E58(\u5E73\u79FB\u3001\u79FB\u5230\u8F74\u3001\u65CB\u8F6C\u3001\u7F29\u653E\u3001\u79FB\u56DE) * T(\u672C\u9AA8\u7EDD\u5BF9\u8F74\u70B9 / ${units})\u3002\u76F8\u5F53\u4E8E\u9010\u9AA8 prepMatrixForBone\uFF0C\u6700\u540E translateToPivotPoint \u4E00\u6B21\u3002\u7F3A\u9AA8\u3001\u672C\u9AA8\u9690\u85CF\u6216\u7236\u7EA7\u9690\u85CF\u5B50\u9AA8\u65F6\u8DF3\u8FC7\u8BE5\u81C2\u3002
+A(arm) = B(arm) * (\u6301\u6709\u8005\u7EC6\u81C2 ? arm.slim : arm.wide)\u3002\u4EC5\u539F\u7248\u624B\u81C2\u9700\u8981\u7684\u8F74\u7FFB\u8F6C\u548C\u638C\u5FC3\u504F\u79FB\u5DF2\u5305\u542B\u5728\u8FD9\u4E24\u4E2A\u77E9\u9635\u4E2D\u3002
+\u638C(arm) = ((\u53F3?-1:1)*(slim?0.5:1),8,0)/16\u3002\u4FEE\u6B63(root,C)\uFF1A\u82E5 C \u4E3A\u7A7A\uFF0C\u8FD4\u56DE root\uFF1B\u5426\u5219 p = root * A(${config.primary}) * \u70B9(\u638C(${config.primary}))\uFF0C\u8FD4\u56DE T(p) * C * T(-p) * root\u3002\u6BCF\u5E27\u53D6\u5F53\u4E0B\u4E3B\u63E1\u70B9\uFF0C\u4E0D\u53E0\u52A0\u4E0A\u5E27\u4FEE\u6B63\u3002
+firstAdjust = ${JSON.stringify(first ?? null)}
+thirdAdjust = ${JSON.stringify(third ?? null)}
+if \u7B2C\u4E00\u4EBA\u79F0\u4E14\u5F53\u524D\u7269\u7406\u6301\u7269\u4FA7 == ${config.primary}:
+  \u900F\u89C6\u6295\u5F71(\u5782\u76F4\u89D2=${config.fov}\xB0, \u5BBD\u9AD8\u6BD4=${config.aspect}, near=0.05, far=1024)
+  eyeRoot = \u4FEE\u6B63(view,firstAdjust)\u3002\u5C40\u90E8\u6808\u91CD\u7F6E\u4E3A inverse(\u7740\u8272\u5668\u5168\u5C40 ModelView) * eyeRoot\uFF0C\u62B5\u6D88\u5916\u5C42\u76F8\u673A\u3001\u6301\u7269\u3001\u6447\u6643\u3001\u5C55\u793A\u4F4D\u548C\u5C45\u4E2D\u53D8\u6362\u3002
+  \u6309\u5F53\u524D\u6DF7\u5408\u5B8C\u6210\u7684\u9AA8\u67B6\u753B\u7269\u54C1\u3002\u4EE5\u4E0B M \u662F\u6700\u7EC8\u773C\u7A7A\u95F4\u77E9\u9635\uFF0C\u82E5\u5168\u5C40 ModelView \u4ECD\u5728\uFF0C\u63D0\u4EA4\u524D\u540C\u6837\u5DE6\u4E58\u5B83\u7684\u9006\u3002
+  for arm in arms:
+    M = eyeRoot * A(arm)${first ? " * T(\u638C(arm)) * S(1/" + config.firstAdjust.scale + ") * T(-\u638C(arm))\uFF0C\u62B5\u6D88\u7269\u54C1\u500D\u7387\uFF0C\u4FDD\u6301\u771F\u624B\u5927\u5C0F" : ""}
+    \u7528 M \u753B\u5BF9\u5E94\u4FA7\u59FF\u6001\u6E05\u96F6\u3001\u7F29\u653E\u4E3A 1 \u7684\u73A9\u5BB6\u81C2${config.sleeves ? "\u548C\u5DF2\u542F\u7528\u7684\u540C\u4FA7\u8896\u5C42" : ""}\uFF0C\u6700\u540E\u6062\u590D\u5171\u4EAB\u72B6\u6001\u3002
+if \u7B2C\u4E09\u4EBA\u79F0\u4E14\u5F53\u524D\u7269\u7406\u6301\u7269\u4FA7 == ${config.primary}:
+  \u5BA2\u6237\u7AEF\u4E3A\u5BBD\u3001\u7EC6\u73A9\u5BB6\u6CE8\u518C\u73A9\u5BB6\u5C42\u3002\u73A9\u5BB6\u7ED8\u5236\u524D\uFF0C\u6309\u5F53\u524D\u88AB\u7ED8\u73A9\u5BB6\u4E3B\u81C2\u65B9\u5411\u9009\u69FD\uFF0C\u4EC5\u63A5\u7BA1\u4F7F\u7528\u672C\u6E32\u67D3\u5668\u7684\u8BE5\u6808\u3002\u65C1\u89C2\u3001\u9690\u8EAB\u3001\u80F8\u7532\u69FD\u975E\u7A7A${parts.length === 2 ? "\u6216\u53E6\u4E00\u624B\u975E\u7A7A" : ""}\u65F6\u56DE\u9000\u3002
+  \u6682\u9690\u7ED1\u5B9A\u4FA7\u7684\u81C2\u548C\u8896\uFF0C\u5E38\u89C4\u6301\u7269\u5C42\u53EA\u8DF3\u8FC7\u8BE5\u6808\u8BE5\u4FA7\u3002\u73A9\u5BB6\u5C42\u7528 P = \u73A9\u5BB6\u6A21\u578B\u5C40\u90E8\u6808 * T(0,24/16,0) * S(-1,-1,1)\uFF0C\u4E0D\u53E0\u52A0 translateToHand\u3001\u5C55\u793A\u4F4D\u3001\u7269\u54C1\u5C45\u4E2D\u6216\u7B2C\u4E00\u4EBA\u79F0\u6295\u5F71\u3002
+  \u63A7\u5236\u5668\u53EA\u6C42\u503C\u4E00\u6B21\uFF0C\u9996\u4E2A\u9876\u5C42\u9AA8\u63D0\u4EA4\u524D\u53D6 root = \u4FEE\u6B63(T(0,(${headHeight}-head.y)/16,0) * view,thirdAdjust)\u3002
+  for arm in ${[config.primary, ...parts.map((p) => p.side).filter((s) => s !== config.primary)].join(" \u2192 ")}:
+    raw = root * A(arm)\uFF1Bpart \u53D6\u672C\u5E27\u540C\u4FA7\u73A9\u5BB6\u81C2\u3002\u80A9 = (-part.x,24-part.y,part.z)/16\uFF0C\u638C = ((\u53F3?-1:1)*(slim?0.5:1),8,0)/16\u3002\u76EE\u6807 = raw * \u70B9(\u638C)\u3002
+${parts.length === 2 ? `    \u8F85\u52A9\u4FA7\u4E14\u53CC\u81C2\u6709\u6548\u65F6\uFF0C\u5148\u62DF\u5408\u53CC\u624B\uFF1AA = \u5DF2\u89E3\u51FA\u7684\u4E3B\u638C\uFF0CG = \u76EE\u6807 - A\uFF0Cr = |G|\uFF0CN = \u80A9 - A\uFF0Cd = |N|\uFF0CL = |\u638C|\u3002
+      \u677E\u624B\u91CF t = max(abs(r / ${config.thirdAdjust?.scale ?? 1} - ${span}), abs(d-L)-r, r-d-L) / (2/16)\u3002\u82E5 t >= 1 \u6216 min(d,r) < 1e-5/16\uFF0C\u8DF3\u8FC7\u62DF\u5408\u3002
+      N \u5F52\u4E00\u5316\uFF0Ch = clamp((r\xB2+d\xB2-L\xB2)/(2d), -r, r)\u3002V = G - N*(G\xB7N)\uFF0C\u5171\u7EBF\u8FC7\u6E21\u5E26 b = min(r,L)/8\u3002
+      \u82E5 |V| < b\uFF1AV += b*(1-|V|\xB2/b\xB2)\xB2 * (0,-N.z\xB2,-1)\uFF0C\u518D\u6295\u5F71 V -= N*(V\xB7N)\u3002t = max(t,1-4*|V|/b)\uFF0C\u82E5 t >= 1 \u5219\u8DF3\u8FC7\u62DF\u5408\u3002
+      F = h*N + sqrt(r\xB2-h\xB2)*normalize(V)\u3002W = slerp(\u4ECE G \u5230 F \u7684\u6700\u77ED\u5F27, \u5355\u4F4D\u65CB\u8F6C, t\xB2*(3-2t))\u3002
+      root \u548C raw \u90FD\u5DE6\u4E58 T(A)*W*T(-A)\uFF0C\u6309\u65B0 raw \u91CD\u7B97\u76EE\u6807\u3002\u4FDD\u6301\u4E3B\u638C\u4F4D\u7F6E\u548C\u7269\u54C1\u5C3A\u5BF8\u3002
+` : ""}    x = normalize(raw\u52170)\uFF0Cz = normalize(x \xD7 raw\u52171)\uFF0C\u4EFB\u4E00\u96F6\u5411\u91CF\u5219\u8DF3\u8FC7\u8BE5\u81C2\u3002R = \u5217\u77E9\u9635(x, z \xD7 x, z)\u3002
+    a = normalize(R * \u638C)\uFF0Cd = \u76EE\u6807 - \u80A9\u3002${parts.length === 2 ? "\u4EC5\u8F85\u52A9\u81C2\uFF1Ad.z = min(d.z, -max(0, \u53F3?-d.x:d.x, 2/16-abs(d.y)))\uFF0C\u4FDD\u7559\u539F\u76EE\u6807\u7B97\u8BEF\u5DEE\u3002" : ""}\u82E5 |d|\xB2 <= 1e-10/256\uFF0CQ \u53D6\u5355\u4F4D\u65CB\u8F6C\uFF1B\u5426\u5219 b = normalize(d)\uFF0CQ = normalize(\u56DB\u5143\u6570(a \xD7 b, 1 + a\xB7b))\u3002
+    \u5F53 a\xB7b < -0.999999 \u65F6\u6539\u7528 180\xB0 \u65CB\u8F6C\uFF0C\u8F74\u4E3A normalize(|a.x| > |a.z| ? (-a.y,a.x,0) : (0,-a.z,a.y))\u3002
+    arm.pose = T(\u80A9) * Q * R\uFF1B\u4EC5 ${config.primary} \u4FA7\u4EE4 root = T(arm.pose * \u70B9(\u638C) - \u76EE\u6807) * root\u3002\u4E24\u81C2\u5747\u4E3A\u539F\u957F\u76F4\u81C2\u3002
+  \u6BCF\u4E2A\u9876\u5C42\u9AA8\u7528 P * root \u753B\u4E00\u6B21\uFF0C\u5B50\u9AA8\u7EE7\u627F\u3002\u7269\u54C1\u63D0\u4EA4\u540E\u4EE5 P * arm.pose \u753B\u59FF\u6001\u6E05\u96F6\u3001\u7F29\u653E\u4E3A 1 \u7684\u540C\u4FA7\u771F\u624B${config.sleeves ? "\u548C\u73A9\u5BB6\u5DF2\u5F00\u542F\u7684\u8896\u5C42" : "\uFF0C\u4E0D\u753B\u8896\u5C42"}\u3002finally \u6216\u73A9\u5BB6\u7ED8\u5236\u7ED3\u675F\u65F6\u6062\u590D\u53EF\u89C1\u6027\u3001\u59FF\u6001\u3001\u6808\u548C\u63A5\u7BA1\u6807\u8BB0\u3002
+  \u540C\u59FF\u6001\u7AD9\u59FF\u9A8C\u7B97\uFF1Athird_person \u7684 show.thirdPerson.itemRoot \u5BF9\u7167 root\uFF0Carms[].matrix \u5BF9\u7167 arm.pose\uFF0C\u5747\u4E0D\u542B P\u3002`;
+    }
+    const proxies = parts.map((p) => `"${p.name}".equals(bone.getName())`).join(" || ");
+    const calls = parts.map((p) => `        drawArm(stack, buffers, light, player, renderer, ${p.side === "right"},
+                thirdModel == null ? ${first ? "firstArm" : "sampledArm"}(model, ${p.side === "right"}, slim) : ${p.side === config.primary ? "primaryArm" : "supportArm"});`).join("\n");
+    const sample = parts.map((p, i) => `        ${i === 0 && parts.length === 2 ? "if (right) " : ""}return sample(model, "${p.name}", slim ? ${javaMatrix(p.slim)} : ${javaMatrix(p.wide)});`).join("\n");
+    return `import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import java.util.IdentityHashMap;
+import java.util.Map;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.model.PlayerModel;
+import net.minecraft.client.model.geom.ModelPart;
+import net.minecraft.client.model.geom.PartPose;
+import net.minecraft.client.player.AbstractClientPlayer;
+import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.RenderType;
+import net.minecraft.client.renderer.entity.layers.RenderLayer;
+import net.minecraft.client.renderer.entity.player.PlayerRenderer;
+import net.minecraft.client.renderer.texture.OverlayTexture;
+import net.minecraft.client.resources.PlayerSkin;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.HumanoidArm;
+${config.sleeves ? "import net.minecraft.world.entity.player.PlayerModelPart;\n" : ""}import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemDisplayContext;
+import net.minecraft.world.item.ItemStack;
+import net.neoforged.bus.api.EventPriority;
+import net.neoforged.bus.api.IEventBus;
+import net.neoforged.neoforge.client.event.EntityRenderersEvent;
+import net.neoforged.neoforge.client.event.RenderLivingEvent;
+import net.neoforged.neoforge.client.event.RenderPlayerEvent;
+import net.neoforged.neoforge.common.NeoForge;
+import org.joml.Matrix3f;
+import org.joml.Matrix4f;
+import org.joml.Quaternionf;
+import org.joml.Vector3f;
+import software.bernie.geckolib.animatable.GeoAnimatable;
+import software.bernie.geckolib.animatable.client.GeoRenderProvider;
+import software.bernie.geckolib.cache.object.BakedGeoModel;
+import software.bernie.geckolib.cache.object.GeoBone;
+import software.bernie.geckolib.model.GeoModel;
+import software.bernie.geckolib.renderer.GeoItemRenderer;
+import software.bernie.geckolib.util.RenderUtil;
+
+/**
+ * Minecraft 1.21.1 \xB7 NeoForge \xB7 Mojmap \xB7 GeckoLib 4.8.4 \xB7 \u4EC5\u5BA2\u6237\u7AEF\u6E32\u67D3\u7EBF\u7A0B\u3002
+ * \u6301\u7269\u65F6\u6700\u7EC8\u9009\u4E2D\u7684\u7269\u54C1\u6A21\u578B\uFF08\u542B overrides \u5206\u652F\uFF09\u987B\u542F\u7528\u81EA\u5B9A\u4E49\u6E32\u67D3\uFF0C\u4F8B\u5982 {@code {"parent":"builtin/entity"}}\u3002
+ * \u666E\u901A item/generated \u6216 item/handheld \u6A21\u578B\u4F1A\u7ED5\u8FC7\u7B2C\u4E00\u4EBA\u79F0\u6E32\u67D3\u5668\uFF0C\u5E76\u53EF\u80FD\u5728\u7B2C\u4E09\u4EBA\u79F0\u91CD\u590D\u7ED8\u5236\u3002
+ * \u5728 GeoItem \u7269\u54C1\u7C7B\u91CC\u63A5\u5165\uFF08\u5BFC\u5165 {@link java.util.function.Consumer}\uFF0C\u66FF\u6362 MyItemModel\uFF0C\u5DF2\u6709\u63D0\u4F9B\u5668\u5219\u4EC5\u66FF\u6362\u5176\u6E32\u67D3\u5668\u5B9E\u4F8B\uFF09\uFF1A
+ * <pre>{@code
+ * @Override
+ * public void createGeoRenderer(Consumer<GeoRenderProvider> consumer) {
+ *     consumer.accept(MappedItemRenderer.provider(new MyItemModel()));
+ * }
+ * }</pre>
+ * \u7ED1\u5B9A ${config.primary} \u7269\u7406\u6301\u7269\u4FA7\uFF1B\u5BA2\u6237\u7AEF\u6A21\u7EC4\u6784\u9020\u9636\u6BB5\u8C03\u7528\u4E00\u6B21 {@code MappedItemRenderer.installThirdPerson(modBus)} \u542F\u7528\u7B2C\u4E09\u4EBA\u79F0\u3002
+ * modBus \u662F\u6A21\u7EC4\u4E8B\u4EF6\u603B\u7EBF\uFF1B\u5B89\u88C5\u5668\u81EA\u884C\u6CE8\u518C\u73A9\u5BB6\u5C42\u4E0E\u6E38\u620F\u4E8B\u4EF6\u3002\u52FF\u518D\u53E0\u52A0 translateToHand\u3001\u7269\u54C1\u5C55\u793A\u4F4D\u6216\u6E32\u67D3\u7B2C\u4E8C\u4EFD\u7269\u54C1\u3002
+ * \u540C\u4E00\u7AD9\u59FF\u548C\u9AA8\u59FF\u4E0B\uFF0C\u5728 solvePlayer \u672B\u5C3E\u5BF9\u7167 third_person \u7684 show\uFF1AthirdRoot \u5BF9\u5E94 thirdPerson.itemRoot\uFF0C
+ * primaryArm${parts.length === 2 ? "\u3001supportArm \u4F9D\u6B21" : ""}\u5BF9\u5E94 thirdPerson.arms \u4E2D\u7684 matrix\u3002\u5747\u4E3A\u73A9\u5BB6\u811A\u5E95\u5C40\u90E8\u77E9\u9635\uFF08\u5217\u4E3B\u5E8F\u3001\u5E73\u79FB\u4E3A\u683C\uFF09\uFF0C\u4E0D\u542B\u7236\u6808\u3002
+ * \u80F8\u7532\u69FD\u975E\u7A7A${parts.length === 2 ? "\u6216\u53E6\u4E00\u624B\u6709\u7269\u54C1" : ""}\u65F6\u7B2C\u4E09\u4EBA\u79F0\u56DE\u9000\u539F\u7248\u3002\u53CC\u624B\u7B2C\u4E00\u4EBA\u79F0\u7531\u7269\u54C1\u903B\u8F91\u534F\u8C03\u53E6\u4E00\u69FD\u3002\u5176\u4ED6\u663E\u793A\u4F4D\u53EA\u9690\u85CF\u7070\u6A21\u3002
+ * \u53C2\u8003\u955C\u5934\uFF1A\u5782\u76F4 ${config.fov}\xB0\uFF0C\u5BBD\u9AD8\u6BD4 ${config.aspect}\uFF0C\u8FD1\u9762 0.05 \u683C\uFF0C\u9884\u89C8\u4E3A${config.slim ? "\u7EC6" : "\u5BBD"}\u81C2\u3002\u5BF9\u7167\u65F6\u4F7F\u7528\u76F8\u540C\u5BBD\u9AD8\u6BD4\u548C\u73A9\u5BB6\u5916\u89C2\u3002
+ * @param <T> \u5F53\u524D\u7269\u54C1\u7684\u53EF\u52A8\u753B\u7C7B\u578B
+ */
+public class MappedItemRenderer<T extends Item & GeoAnimatable> extends GeoItemRenderer<T> {
+    /** \u4F20\u5165\u6B64\u7269\u54C1\u7684\u6A21\u578B\uFF0C\u4F8B\u5982 {@code new MappedItemRenderer<>(model)}\u3002 */
+    public MappedItemRenderer(GeoModel<T> model) {
+        super(model);
+    }
+
+    /** \u4E3A\u8BE5\u7269\u54C1\u60F0\u6027\u521B\u5EFA\u5E76\u590D\u7528\u6E32\u67D3\u5668\uFF0C\u63A7\u5236\u5668\u4ECD\u7531\u539F\u7269\u54C1\u6CE8\u518C\u3002 */
+    public static <I extends Item & GeoAnimatable> GeoRenderProvider provider(GeoModel<I> model) {
+        return new GeoRenderProvider() {
+            private MappedItemRenderer<I> renderer;
+
+            @Override
+            public MappedItemRenderer<I> getGeoItemRenderer() {
+                if (renderer == null) renderer = new MappedItemRenderer<>(model);
+                return renderer;
+            }
+        };
+    }
+
+    /** \u7269\u7406\u4FA7\u7531\u663E\u793A\u4E0A\u4E0B\u6587\u51B3\u5B9A\uFF0C\u4E0E\u4E3B\u526F\u624B\u69FD\u5206\u5F00\u3002 */
+    private boolean mapped() {
+        return renderPerspective == ItemDisplayContext.FIRST_PERSON_${config.primary.toUpperCase()}_HAND;
+    }
+
+    /** {@inheritDoc} \u5728\u521D\u6B21\u7ED8\u5236\u7684\u5C40\u90E8\u6808\u4E2D\u66FF\u6362\u5916\u5C42\u504F\u79FB\uFF1B\u91CD\u7ED8\u5C42\u7EE7\u627F\u540C\u4E00\u6839\u77E9\u9635\u3002 */
+    @Override
+    public void preRender(PoseStack stack, T item, BakedGeoModel model, MultiBufferSource buffers,
+                          VertexConsumer vertices, boolean repeat, float partial, int light, int overlay, int color) {
+        if (thirdModel == null && active != null && currentItemStack == active.held
+                && renderPerspective == ItemDisplayContext.THIRD_PERSON_${config.primary.toUpperCase()}_HAND && !repeat) {
+            thirdModel = model;
+            // \u73A9\u5BB6\u5C42\u7684\u539F\u70B9\u5728\u9888\u90E8\u3002\u4FDD\u7559\u7236\u6808\uFF0C\u8DF3\u8FC7 GeoItemRenderer \u9ED8\u8BA4\u7684\u7269\u54C1\u5C45\u4E2D\u3002
+            itemRenderTranslations = new Matrix4f(stack.last().pose());
+            stack.translate(0, 24F / 16F, 0);
+            stack.scale(-1, -1, 1);
+            return;
+        }
+        super.preRender(stack, item, model, buffers, vertices, repeat, partial, light, overlay, color);
+        if (!mapped() || repeat) return;
+        stack.setIdentity();
+        // GameRenderer \u628A\u76F8\u673A\u540C\u65F6\u653E\u5728\u5168\u5C40 ModelView \u548C\u5C40\u90E8\u6808\u7684\u9006\u53D8\u6362\u4E2D\u3002\u91CD\u7F6E\u540E\u8865\u56DE\u540E\u8005\u3002
+        stack.mulPose(new Matrix4f(RenderSystem.getModelViewMatrix()).invert());
+        // \u548C\u9884\u89C8\u4E00\u81F4\uFF1A\u955C\u6846\u5C45\u4E2D\u7B49\u6BD4\u653E\u5165\u7A97\u53E3\u3002\u53EA\u8C03\u5F53\u524D\u7ED8\u5236\u7684\u7126\u8DDD\uFF0C\u591A\u51FA\u7684\u533A\u57DF\u4FDD\u7559\u81EA\u7136\u89C6\u91CE\u3002
+        Matrix4f projection = RenderSystem.getProjectionMatrix();
+        float zoom = Math.min(${Math.fround(focal / config.aspect)}F / projection.m00(), ${Math.fround(focal)}F / projection.m11());
+        stack.scale(zoom, zoom, 1F);
+        ${first ? "firstModel = model;\n        firstRoot = null; // \u52A8\u753B\u6C42\u503C\u540E\uFF0C\u518D\u4EE5\u672C\u5E27\u4E3B\u63E1\u70B9\u6821\u51C6\u3002" : "stack.mulPose(view());"}
+    }
+
+    /** \u4E24\u79CD\u89C6\u89D2\u5171\u7528\u7684\u6A21\u578B\u5230\u773C\u7A7A\u95F4\u77E9\u9635\uFF0C\u5E73\u79FB\u5DF2\u6362\u7B97\u4E3A\u683C\u3002 */
+    private static Matrix4f view() {
+        return ${javaMatrix(root)};
+    }
+
+    /** \u53EA\u91C7\u6837\u5DF2\u7ED1\u5B9A\u7684\u7269\u7406\u4FA7\uFF1B\u5BBD\u7EC6\u624B\u4F7F\u7528\u5404\u81EA\u7684\u638C\u5FC3\u504F\u79FB\u3002 */
+    private static Matrix4f sampledArm(BakedGeoModel model, boolean right, boolean slim) {
+${sample}
+    }
+
+    /** {@inheritDoc} \u53EA\u5C4F\u853D\u4EE3\u7406\u76D2\uFF0C\u4FDD\u7559\u672C\u9AA8\u8F68\u9053\u3001\u5B50\u9AA8\u548C\u7269\u54C1\u9012\u5F52\u3002 */
+    @Override
+    public void renderCubesOfBone(PoseStack stack, GeoBone bone, VertexConsumer vertices, int light, int overlay, int color) {
+        if (${proxies}) return;
+        super.renderCubesOfBone(stack, bone, vertices, light, overlay, color);
+    }
+
+    /** {@inheritDoc} \u7269\u54C1\u63D0\u4EA4\u5B8C\u6210\u540E\u518D\u5207\u6362\u76AE\u80A4\u7F13\u51B2\uFF0C\u590D\u7528\u672C\u5E27\u5DF2\u7ECF\u6C42\u503C\u7684\u9AA8\u67B6\u3002 */
+    @Override
+    public void postRender(PoseStack stack, T item, BakedGeoModel model, MultiBufferSource buffers,
+                           VertexConsumer vertices, boolean repeat, float partial, int light, int overlay, int color) {
+        super.postRender(stack, item, model, buffers, vertices, repeat, partial, light, overlay, color);
+        if (repeat || (!mapped() && thirdModel == null)) return;
+        Minecraft mc = Minecraft.getInstance();
+        AbstractClientPlayer player = thirdModel == null ? mc.player : active.player;
+        if (player == null || player.isInvisible()) return;
+        PlayerRenderer renderer;
+        if (thirdModel != null) {
+            if (thirdRoot == null) solvePlayer();
+            renderer = active.renderer;
+        } else if (mc.getEntityRenderDispatcher().getRenderer(player) instanceof PlayerRenderer local) renderer = local;
+        else return;
+        boolean slim = player.getSkin().model() == PlayerSkin.Model.SLIM;
+${calls}
+    }
+
+    /** \u4ECE\u6839\u5230\u672C\u9AA8\u5404\u5E94\u7528\u4E00\u6B21\u53D8\u6362\uFF0C\u4E0D\u91CD\u590D\u8BA1\u7B97\u63A7\u5236\u5668\u3002 */
+    private static boolean applyChain(PoseStack stack, GeoBone bone) {
+        GeoBone parent = bone.getParent();
+        if (parent != null && (parent.isHidingChildren() || !applyChain(stack, parent))) return false;
+        RenderUtil.prepMatrixForBone(stack, bone);
+        return true;
+    }
+
+    /** \u7236\u94FE\u4E0E\u8F74\u70B9\u5404\u5E94\u7528\u4E00\u6B21\uFF0C\u4FDD\u6301\u539F\u672C\u5DF2\u6C42\u503C\u7684\u9AA8\u59FF\u3002 */
+    private static Matrix4f sample(BakedGeoModel model, String name, Matrix4f local) {
+        GeoBone bone = model.getBone(name).orElse(null);
+        PoseStack chain = new PoseStack();
+        if (bone == null || bone.isHidden() || !applyChain(chain, bone)) return null;
+        RenderUtil.translateToPivotPoint(chain, bone);
+        return chain.last().pose().mul(local);
+    }
+
+    /** \u5728\u5F53\u524D\u89C6\u89D2\u7684\u5C40\u90E8\u6808\u4E2D\u63A5\u5165\u5BF9\u5E94\u4FA7\u7684\u539F\u7248\u624B\u81C2\u548C\u8896\u5C42\u3002 */
+    private static void drawArm(PoseStack stack, MultiBufferSource buffers, int light,
+                                AbstractClientPlayer player, PlayerRenderer renderer, boolean right, Matrix4f pose) {
+        if (pose == null) return;
+        stack.pushPose();
+        try {
+            stack.mulPose(pose);
+            var skin = player.getSkin().texture();
+            var parts = renderer.getModel();
+            drawPart(stack, right ? parts.rightArm : parts.leftArm, buffers.getBuffer(RenderType.entitySolid(skin)), light);
+${config.sleeves ? `            if (player.isModelPartShown(right ? PlayerModelPart.RIGHT_SLEEVE : PlayerModelPart.LEFT_SLEEVE)) {
+                drawPart(stack, right ? parts.rightSleeve : parts.leftSleeve, buffers.getBuffer(RenderType.entityTranslucent(skin)), light);
+            }` : ""}
+        } finally {
+            stack.popPose();
+        }
+    }
+
+    /** \u501F\u7528\u73A9\u5BB6\u90E8\u4EF6\uFF0C\u64A4\u9500\u539F\u80A9\u8F74\u3001\u59FF\u6001\u548C\u7F29\u653E\uFF1B\u5373\u4F7F\u5F02\u5E38\u4E5F\u8FD8\u539F\u5171\u4EAB\u6A21\u578B\u3002 */
+    private static void drawPart(PoseStack stack, ModelPart part, VertexConsumer vertices, int light) {
+        PartPose old = part.storePose();
+        float x = part.xScale, y = part.yScale, z = part.zScale;
+        boolean visible = part.visible, skip = part.skipDraw;
+        try {
+            part.loadPose(PartPose.ZERO);
+            part.visible = true;
+            part.skipDraw = false;
+            part.render(stack, vertices, light, OverlayTexture.NO_OVERLAY);
+        } finally {
+            part.loadPose(old);
+            part.xScale = x;
+            part.yScale = y;
+            part.zScale = z;
+            part.visible = visible;
+            part.skipDraw = skip;
+        }
+    }
+${thirdPersonCode(config, first && javaMatrix(first), third && javaMatrix(third), span)}}
+`;
+  }
+
+  // desktop/constraints.js
+  var constraintKey = "blockbench_new_constraints";
+  var constraintHelp = `\u666E\u901A\u9AA8\u7EC4\u7EA6\u675F\u3002\u7A7A\u53C2\u6570\u5217\u51FA\uFF0Citems \u6279\u91CF\u65B0\u589E\uFF0C\u5E26\u5DF2\u6709 id \u6574\u6761\u66FF\u6362\uFF0Cremove:[id] \u5220\u9664\u3002bone\uFF08\u53D7\u63A7\uFF09\u4E0E source\uFF08\u9A71\u52A8\uFF09\u586B\u552F\u4E00\u9AA8\u540D\u6216 UUID\u3002axes \u9ED8\u8BA4 xyz\uFF0C\u53EF\u9009\u4EFB\u610F\u975E\u7A7A\u5B50\u96C6\u3002
+copy_position \u6309\u6A21\u578B\u7A7A\u95F4\u8DDF\u968F source \u67A2\u8F74\uFF1Bcopy_rotation \u590D\u5236\u76F8\u5BF9\u9759\u6B62\u59FF\u6001\u7684\u5C40\u90E8\u65CB\u8F6C\uFF08\u5EA6\uFF09\u3002\u590D\u5236\u5747\u7528 source \xD7 ratio\uFF08\u9ED8\u8BA4 1\uFF0C\u8D1F\u503C\u53CD\u5411\uFF09+ offset\uFF08\u9ED8\u8BA4 [0,0,0]\uFF09\u3002limit_position\u3001limit_rotation \u7EA6\u675F\u76F8\u5BF9\u9759\u6B62\u59FF\u6001\u7684\u5C40\u90E8\u4F4D\u79FB\u3001\u65CB\u8F6C\uFF0Cmin/max \u81F3\u5C11\u4E00\u7AEF\u4E3A XYZ \u6570\u7EC4\uFF0C\u67D0\u8F74\u4E0D\u9650\u586B null\u3002\u539F\u751F IK \u540E\u5148\u590D\u5236\u518D\u9650\u5236\uFF1B\u540C\u4E00\u9AA8\u540C\u7C7B\u7EA6\u675F\u4E0D\u80FD\u91CD\u590D\u63A7\u5236\u540C\u4E00\u8F74\u3002
+\u5148\u67E5\u5DF2\u6709\u7EA6\u675F\u3002\u7A33\u5B9A\u5173\u7CFB\u5728\u5DE5\u7A0B\u5185\u8DE8\u7247\u6BB5\u590D\u7528\uFF1B\u521A\u6027\u9644\u7740\u7528\u7236\u5B50\u5C42\u7EA7\uFF0C\u4E34\u65F6\u63A5\u89E6\u7528\u7247\u6BB5 IK\u3002\u793A\u4F8B\uFF1A\u4ECE\u52A8\u9AA8\u53CD\u5411\u534A\u901F\uFF0C\u5C40\u90E8\u8F6C\u89D2\u9650\u5236\u5728 \xB140\xB0\uFF0C\u53EA\u7ED9 motor \u7684 Z \u65CB\u8F6C\u6253\u952E\uFF1A
+{"name":"constraint","revision":"1","args":{"items":[{"type":"copy_rotation","source":"motor","bone":"lever","axes":"z","ratio":-0.5},{"type":"limit_rotation","bone":"lever","axes":"z","min":[null,null,-40],"max":[null,null,40]}]}}
+\u7528\u6700\u65B0 revision \u5199\u5165\uFF0C\u518D\u7528 bb_render(rig:true) \u9A8C\u8BC1\u4E2D\u95F4\u5E27\u3001\u5230\u9650\u548C\u56DE\u7A0B\u3002`;
+  var constraintLabels = {
+    copy_position: "\u4F4D\u7F6E\u8DDF\u968F",
+    copy_rotation: "\u590D\u5236\u65CB\u8F6C",
+    limit_position: "\u9650\u5236\u4F4D\u79FB",
+    limit_rotation: "\u9650\u5236\u65CB\u8F6C"
+  };
+  var types = Object.keys(constraintLabels);
+  var xyz = "xyz";
+  var rad = Math.PI / 180;
+  function listConstraints(project = globalThis.Project) {
+    const items = project?.[constraintKey] ?? [];
+    if (!Array.isArray(items)) throw Error("\u5DE5\u7A0B\u9AA8\u9ABC\u7EA6\u675F\u6570\u636E\u5E94\u4E3A\u6570\u7EC4");
+    return structuredClone(items);
+  }
+  function vector2(value, field, nullable = false) {
+    if (!Array.isArray(value) || value.length !== 3 || ![...value].every((n) => Number.isFinite(n) || nullable && n === null)) {
+      throw Error(`${field} \u9700\u4E3A\u4E09\u4E2A\u6709\u9650\u6570\u503C\u7684 XYZ \u6570\u7EC4${nullable ? "\uFF0C\u672A\u9650\u5236\u7684\u8F74\u53EF\u586B null" : ""}`);
+    }
+    return [...value];
+  }
+  function normalize(item, index, resolve3) {
+    const label3 = `items[${index}]`;
+    if (!types.includes(item?.type)) throw Error(`${label3}.type \u53EF\u9009 ${types.join("\u3001")}`);
+    const { id, type, axes: axes5 = xyz, ratio = 1, offset = [0, 0, 0] } = item;
+    const copy = type.startsWith("copy_");
+    const keys = copy ? ["source", "ratio", "offset"] : ["min", "max"];
+    for (const key of Object.keys(item)) if (!["id", "type", "bone", "axes", ...keys].includes(key)) throw Error(`${label3}.${key} \u4E0D\u9002\u7528\u4E8E ${type}`);
+    if (typeof id !== "string" || !id) throw Error(`${label3}.id \u9700\u4E3A\u975E\u7A7A\u5B57\u7B26\u4E32`);
+    if (typeof axes5 !== "string" || !/^[xyz]+$/.test(axes5) || new Set(axes5).size !== axes5.length) throw Error(`${label3}.axes \u9700\u4E3A xyz \u7684\u975E\u7A7A\u5B50\u96C6`);
+    const bone = resolve3(item.bone, `${label3}.bone`);
+    const rule = { id, type, bone: bone.uuid, axes: axes5 };
+    if (copy) {
+      const source = resolve3(item.source, `${label3}.source`);
+      if (bone === source) throw Error(`${label3} \u4E0D\u80FD\u590D\u5236\u81EA\u8EAB`);
+      if (!Number.isFinite(ratio)) throw Error(`${label3}.ratio \u9700\u4E3A\u6709\u9650\u6570\u503C`);
+      Object.assign(rule, { source: source.uuid, ratio, offset: vector2(offset, `${label3}.offset`) });
+    } else {
+      for (const key of keys) if (item[key] !== void 0) rule[key] = vector2(item[key], `${label3}.${key}`, true);
+      let bounded = false;
+      for (const axis of axes5) {
+        const i = xyz.indexOf(axis), min = rule.min?.[i], max = rule.max?.[i];
+        if (min != null && max != null && min > max) throw Error(`${label3} \u7684 ${axis} \u8F74 min \u5927\u4E8E max`);
+        if (min != null || max != null) bounded = true;
+      }
+      if (!bounded) throw Error(`${label3} \u6240\u9009\u8F74\u81F3\u5C11\u8981\u6709\u4E00\u4E2A min \u6216 max \u9650\u5236`);
+    }
+    return rule;
+  }
+  function plan(project, items = project?.[constraintKey] ?? [], edited = /* @__PURE__ */ new Set()) {
+    const scope = /* @__PURE__ */ new Map(), ordered = [];
+    if (!Array.isArray(items)) throw Error("\u5DE5\u7A0B\u9AA8\u9ABC\u7EA6\u675F\u6570\u636E\u5E94\u4E3A\u6570\u7EC4");
+    if (!items.length) return { scope, ordered, rules: [] };
+    const groups = project.groups ?? globalThis.Group?.all ?? [];
+    const byId = new Map(groups.map((g) => [g.uuid, g]));
+    if (byId.size !== groups.length) throw Error("\u5DE5\u7A0B\u542B\u91CD\u590D\u9AA8\u9ABC UUID");
+    const ids = /* @__PURE__ */ new Set(), checked = /* @__PURE__ */ new Set(), nodes = /* @__PURE__ */ new Map();
+    function checkHierarchy(bone) {
+      const path2 = /* @__PURE__ */ new Set();
+      for (let p = bone; p && p !== "root" && !checked.has(p); p = p.parent) {
+        if (byId.get(p.uuid) !== p) throw Error(`\u9AA8\u9ABC\u300C${p.name}\u300D\u7684\u5C42\u7EA7\u4E0D\u5728\u5F53\u524D\u5DE5\u7A0B\u4E2D`);
+        if (path2.has(p)) throw Error(`\u9AA8\u9ABC\u300C${p.name}\u300D\u7684\u7236\u5B50\u5C42\u7EA7\u5F62\u6210\u5FAA\u73AF`);
+        path2.add(p);
+      }
+      for (const p of path2) checked.add(p);
+    }
+    const rules = items.map((item, index) => {
+      const editing = edited.has(item?.id);
+      const rule = normalize(item, index, (id, field) => {
+        if (typeof id !== "string" || !id) throw Error(`${field} \u9700\u4E3A\u9AA8\u540D\u6216 UUID`);
+        if (byId.has(id)) return byId.get(id);
+        const matches = editing ? groups.filter((g) => g.name === id) : [];
+        if (!matches.length) throw Error(`${field} \u627E\u4E0D\u5230\u9AA8\u9ABC\u300C${id}\u300D\uFF0C\u53EF\u7528\u7EA6\u675F id ${item.id} \u4FEE\u6539\u6216\u5220\u9664`);
+        if (matches.length > 1) throw Error(`${field} \u9AA8\u9ABC\u300C${id}\u300D\u91CD\u540D\uFF0C\u8BF7\u7528 UUID`);
+        return matches[0];
+      });
+      if (ids.has(rule.id)) throw Error(`\u7EA6\u675F id\u300C${rule.id}\u300D\u91CD\u590D`);
+      ids.add(rule.id);
+      const bone = byId.get(rule.bone);
+      if (editing && bone.locked) throw Error(`\u53D7\u63A7\u9AA8\u9ABC\u300C${bone.name}\u300D\u5DF2\u9501\u5B9A`);
+      checkHierarchy(bone);
+      if (rule.source) checkHierarchy(byId.get(rule.source));
+      if (!nodes.has(bone)) nodes.set(bone, { rotation: {}, position: {} });
+      const node = nodes.get(bone);
+      if (rule.type === "limit_position" && bone.parent && bone.parent !== "root" && !node.position.x) {
+        const job = { bone, channel: "position", axes: xyz, copies: [], limits: [] };
+        node.position = { x: job, y: job, z: job };
+      }
+      return rule;
+    });
+    for (const rule of rules) {
+      const bone = byId.get(rule.bone);
+      const channel = rule.type.endsWith("rotation") ? "rotation" : "position";
+      for (const axis of rule.axes) {
+        const i = xyz.indexOf(axis);
+        if (!rule.source && rule.min?.[i] == null && rule.max?.[i] == null) continue;
+        const job = nodes.get(bone)[channel][axis] ??= { bone, channel, axes: axis, copies: [], limits: [] };
+        const bucket = rule.source ? job.copies : job.limits;
+        if (bucket.some((other) => other.axis === axis)) throw Error(`\u9AA8\u9ABC\u300C${bone.name}\u300D\u7684 ${rule.type} \u7EA6\u675F\u8F74\u91CD\u590D`);
+        bucket.push({ rule, source: byId.get(rule.source), axis, i });
+      }
+    }
+    const visiting = /* @__PURE__ */ new Set(), done = /* @__PURE__ */ new Set();
+    function positionPath(bone, axis) {
+      for (let p = bone; p && p !== "root"; p = p.parent) {
+        const job = nodes.get(p)?.position[axis];
+        if (!job) continue;
+        visit(job);
+        if (job.copies.some((copy) => copy.axis === axis)) return;
+      }
+    }
+    function visit(job) {
+      if (!job || done.has(job)) return;
+      const { bone, channel, axes: axes5, copies } = job;
+      if (visiting.has(job)) throw Error(`\u9AA8\u9ABC\u300C${bone.name}\u300D\u7684\u7236\u5B50\u5C42\u7EA7\u4E0E\u7EA6\u675F\u5F62\u6210\u5FAA\u73AF\uFF08${channel}.${axes5}\uFF09`);
+      visiting.add(job);
+      for (const { rule, source, axis } of copies) {
+        if (channel === "position") positionPath(bone.parent, axis);
+        if (rule.ratio === 0) continue;
+        if (channel === "position") positionPath(source, axis);
+        else visit(nodes.get(source)?.rotation[axis]);
+      }
+      ordered.push(job);
+      if (!scope.has(bone)) scope.set(bone, /* @__PURE__ */ new Set());
+      scope.get(bone).add(channel);
+      visiting.delete(job);
+      done.add(job);
+    }
+    for (const channel of ["rotation", "position"]) {
+      for (const node of nodes.values()) for (const job of Object.values(node[channel])) visit(job);
+    }
+    return { scope, ordered, rules };
+  }
+  function constraintScope(project = globalThis.Project) {
+    return plan(project).scope;
+  }
+  function changeConstraints({ items = [], remove = [], ...extra } = {}) {
+    const project = globalThis.Project;
+    if (!project) throw Error("\u5F53\u524D\u6CA1\u6709\u6253\u5F00\u7684\u5DE5\u7A0B");
+    if (Object.keys(extra).length || !Array.isArray(items) || !Array.isArray(remove)) throw Error("\u8BF7\u4F7F\u7528 items \u4E0E remove \u6570\u7EC4\u7F16\u8F91\u7EA6\u675F");
+    const current = listConstraints(project);
+    if (!items.length && !remove.length) return { text: JSON.stringify(current) };
+    if (project.format?.animation_mode === false) throw Error("\u5F53\u524D\u5DE5\u7A0B\u683C\u5F0F\u4E0D\u652F\u6301\u52A8\u753B");
+    const map = new Map(current.map((rule) => [rule.id, rule]));
+    for (const id of remove) if (!map.delete(id)) throw Error(`remove \u627E\u4E0D\u5230\u7EA6\u675F\u300C${id}\u300D`);
+    const edited = /* @__PURE__ */ new Set();
+    for (const item of items) {
+      if (item?.id !== void 0 && !map.has(item.id)) throw Error(`\u627E\u4E0D\u5230\u7EA6\u675F\u300C${item.id}\u300D\uFF0C\u65B0\u589E\u8BF7\u7701\u7565 id`);
+      const id = item?.id ?? (typeof guid === "function" ? guid() : crypto.randomUUID());
+      if (edited.has(id)) throw Error(`\u91CD\u590D\u4FEE\u6539\u7EA6\u675F\u300C${id}\u300D`);
+      edited.add(id);
+      map.set(id, { ...item, id });
+    }
+    const { rules } = plan(project, [...map.values()], edited);
+    if (Undo.current_save) throw Error("\u8BF7\u5148\u5B8C\u6210\u6216\u53D6\u6D88\u5F53\u524D\u7F16\u8F91");
+    Undo.initEdit({ [constraintKey]: true });
+    try {
+      if (rules.length) project[constraintKey] = rules;
+      else delete project[constraintKey];
+      Undo.finishEdit("\u9AA8\u9ABC\u7EA6\u675F");
+    } catch (error) {
+      if (Undo.current_save) Undo.cancelEdit(true);
+      throw error;
+    }
+    if (globalThis.Modes?.animate) Animator.preview();
+    return { text: JSON.stringify(rules) };
+  }
+  function modelPosition(mesh, root) {
+    const pos = mesh.getWorldPosition(mesh.position.clone());
+    return root ? root.worldToLocal(pos) : pos;
+  }
+  function solve({ bone, channel, copies, limits }, root) {
+    const mesh = bone.mesh;
+    const current = mesh[channel], rest = mesh["fix_" + channel];
+    const unit2 = channel === "rotation" ? rad : 1;
+    let position;
+    for (const { rule, source, axis, i } of copies) {
+      if (rule.ratio && !source.mesh) throw Error(`\u9A71\u52A8\u9AA8\u300C${source.name}\u300D\u5C1A\u672A\u5C31\u7EEA`);
+      if (channel === "position") {
+        position ??= modelPosition(mesh, root);
+        const from = rule.ratio ? modelPosition(source.mesh, root)[axis] : 0;
+        position[axis] = from * rule.ratio + rule.offset[i];
+      } else {
+        const delta = rule.ratio ? source.mesh.rotation[axis] - source.mesh.fix_rotation[axis] : 0;
+        current[axis] = rest[axis] + delta * rule.ratio + rule.offset[i] * rad;
+      }
+    }
+    if (position) {
+      if (root) root.localToWorld(position);
+      if (mesh.parent) {
+        if (!mesh.parent.matrixWorld.determinant()) throw Error(`\u9AA8\u9ABC\u300C${bone.name}\u300D\u7684\u7236\u53D8\u6362\u4E0D\u53EF\u9006\uFF0C\u8BF7\u68C0\u67E5\u7F29\u653E`);
+        mesh.parent.worldToLocal(position);
+      }
+      mesh.position.copy(position);
+    }
+    for (const { rule, axis, i } of limits) {
+      const low = rest[axis] + (rule.min?.[i] ?? -Infinity) * unit2;
+      const high = rest[axis] + (rule.max?.[i] ?? Infinity) * unit2;
+      current[axis] = Math.min(high, Math.max(low, current[axis]));
+    }
+    if (![...xyz].every((axis) => Number.isFinite(mesh.position[axis]) && Number.isFinite(mesh.rotation[axis]))) throw Error(`\u9AA8\u9ABC\u300C${bone.name}\u300D\u7EA6\u675F\u7ED3\u679C\u6EA2\u51FA`);
+    mesh.updateWorldMatrix(true, false);
+  }
+  function applyConstraints(project = globalThis.Project) {
+    const { scope, ordered } = plan(project);
+    const before = /* @__PURE__ */ new Map();
+    try {
+      for (const node of ordered) {
+        const mesh = node.bone.mesh;
+        if (!mesh) throw Error(`\u9AA8\u9ABC\u300C${node.bone.name}\u300D\u5C1A\u672A\u5C31\u7EEA`);
+        if (!before.has(mesh)) before.set(mesh, [mesh.position.clone(), mesh.rotation.clone()]);
+        solve(node, project.model_3d);
+      }
+    } catch (error) {
+      for (const [mesh, [position, rotation]] of before) {
+        mesh.position.copy(position);
+        mesh.rotation.copy(rotation);
+      }
+      for (const mesh of before.keys()) mesh.updateWorldMatrix(true, false);
+      throw error;
+    }
+    return scope;
+  }
+  function installConstraints() {
+    if (typeof Property === "undefined" || typeof ModelProject === "undefined" || !globalThis.Blockbench?.on) return () => {
+    };
+    const property = new Property(ModelProject, "object", constraintKey, { exposed: false, default: () => void 0 });
+    const create = Blockbench.on("create_undo_save", ({ save, aspects }) => {
+      if (aspects?.[constraintKey]) save[constraintKey] = listConstraints();
+    });
+    const load2 = Blockbench.on("load_undo_save", ({ save }) => {
+      if (!Object.hasOwn(save, constraintKey) || !globalThis.Project) return;
+      if (save[constraintKey]?.length) Project[constraintKey] = structuredClone(save[constraintKey]);
+      else delete Project[constraintKey];
+    });
+    return () => {
+      for (const handle of [load2, create, property]) handle?.delete();
+    };
+  }
+
+  // desktop/rig-report.js
+  var brief = (names) => names.slice(0, 4).join("\u3001") + (names.length > 4 ? ` \u7B49 ${names.length} \u6761` : "");
+  function constraintLines(groups, rules, clip) {
+    if (!rules.length) {
+      if (!clip) return [];
+      const keyed = groups.filter((g) => {
+        const track = clip.animators[g.uuid];
+        return track?.rotation?.length || track?.position?.length;
+      });
+      return keyed.length > 1 ? ['\u591A\u9AA8\u6253\u952E\uFF0C\u672A\u8BBE\u7EA6\u675F\u3002\u82E5\u6709\u6301\u7EED\u8DDF\u968F\u3001\u4F20\u52A8\u6216\u660E\u786E\u6D3B\u52A8\u8FB9\u754C\uFF0C\u4F18\u5148\u7528 bb_call(name="constraint") \u7ED1\u5B9A\uFF0C\u590D\u6838\u6781\u9650\u59FF\u6001\u3002'] : [];
+    }
+    const names = new Map(groups.map((g) => [g.uuid, g.name]));
+    const labels = [], overlaps = [];
+    for (const rule of rules) {
+      if (!rule || !Object.hasOwn(constraintLabels, rule.type)) continue;
+      const bone = names.get(rule.bone) ?? "\u7F3A\u5931\u9AA8\u9ABC";
+      const axes5 = [...typeof rule.axes === "string" ? rule.axes : "xyz"].filter((axis) => {
+        const i = "xyz".indexOf(axis);
+        return rule.source || rule.min?.[i] != null || rule.max?.[i] != null;
+      }).join("").toUpperCase();
+      const axisLabel = `${bone} ${constraintLabels[rule.type]} ${axes5}`;
+      const source = rule.source && (names.get(rule.source) ?? "\u7F3A\u5931\u9A71\u52A8\u9AA8");
+      labels.push(source ? `${axisLabel}\u2190${source}\xD7${rule.ratio ?? 1}` : axisLabel);
+      if (!source || !clip) continue;
+      const rotation = rule.type === "copy_rotation";
+      const keys = clip.animators[rule.bone]?.[rotation ? "rotation" : "position"];
+      if (!keys?.length) continue;
+      const shared = rotation ? [...axes5].filter((axis) => keys.some((k) => Number(k.get?.(axis.toLowerCase())) !== 0)).join("") : axes5;
+      if (shared) overlaps.push(`${bone} ${rotation ? "\u5C40\u90E8\u65CB\u8F6C" : "\u6A21\u578B\u7A7A\u95F4\u4F4D\u7F6E"} ${shared}\u2190${source}`);
+    }
+    const lines = labels.length ? [`\u7EA6\u675F\uFF1A${brief(labels)}`] : [];
+    if (overlaps.length) lines.push(`\u4ECE\u52A8\u901A\u9053\u4E5F\u6709\u952E\uFF1A${brief(overlaps)}\u3002\u590D\u5236\u8F74\u7531\u7EA6\u675F\u51B3\u5B9A\uFF0C\u68C0\u67E5\u91CD\u590D\u9A71\u52A8\uFF0C\u4FDD\u7559\u72EC\u7ACB\u8F74\u3002`);
+    return lines;
+  }
+  function rotationChains(joints, clip, driven) {
+    const rotates = (node) => node?.uuid && !driven.has(node.uuid) && clip.animators[node.uuid]?.rotation?.length;
+    const segment = (a, b) => a?.origin && b?.origin && a.origin.some((n, i) => n !== b.origin[i]);
+    const chains = [];
+    for (const tip of joints) {
+      const mid = tip.parent, base = mid?.parent;
+      if (!rotates(base) || !rotates(mid) || !segment(base, mid) || !segment(mid, tip)) continue;
+      chains.push({ base, mid, tip });
+    }
+    const inner = new Set(chains.map((c) => c.mid));
+    return chains.filter((c) => !inner.has(c.tip)).map((c) => `${c.base.name}\u2192${c.mid.name}\u2192${c.tip.name}`);
+  }
+  function rigReport(project, clip) {
+    const { groups = [], elements = [] } = project;
+    const controls2 = elements.filter((n) => n.type === "null_object" && n.ik_target);
+    const rules = Array.isArray(project[constraintKey]) ? project[constraintKey] : [];
+    const details = constraintLines(groups, rules, clip);
+    const status = `\u7EC4\u9AA8\u9ABC ${groups.length} \xB7 \u5DE5\u7A0B\u7EA6\u675F ${rules.length}`;
+    if (!clip) {
+      const cubes = elements.filter((n) => n.type === "cube");
+      const parents = new Set(cubes.map((c) => c.parent).filter((p) => p && p !== "root"));
+      const unbound = cubes.filter((c) => !parents.has(c.parent)).length;
+      const binding = cubes.length ? ` \xB7 \u65B9\u76D2\u5206\u6302 ${parents.size} \u7EC4\uFF0C\u672A\u6302\u7EC4 ${unbound}` : "";
+      return { text: [`${status} \xB7 IK \u76EE\u6807 ${controls2.length}${binding}`, ...details].join("\n") };
+    }
+    const active = [], idle = [], invalid = [], driven = /* @__PURE__ */ new Set();
+    for (const control of controls2) {
+      const bones = control.constructor.animator?.getIKChain?.(control)?.bones;
+      if (!bones || bones.length < 2) invalid.push(control.name);
+      else if (!clip.animators[control.uuid]?.position?.length) idle.push(control.name);
+      else {
+        active.push(`${control.name}\u2192${bones.at(-1).name}`);
+        for (const bone of bones.slice(0, -1)) driven.add(bone.uuid);
+      }
+    }
+    const chains = rotationChains([...groups, ...elements.filter((n) => n.type === "locator")], clip, driven);
+    const lines = [`${status} \xB7 \u672C\u7247\u6BB5 IK ${active.length}/${controls2.length}${active.length ? "\uFF1A" + brief(active) : ""}`];
+    if (invalid.length) lines.push(`\u65E0\u6548\u9AA8\u94FE\uFF1A${brief(invalid)}\uFF0C\u68C0\u67E5 rig \u7684 source \u548C target\u3002`);
+    if (idle.length) lines.push(`\u672C\u7247\u6BB5\u672A\u6253\u4F4D\u7F6E\u952E\uFF1A${brief(idle)}\u3002\u9700\u8981\u7275\u5F15\u65F6\u7528 bb_motion \u5199 controller \u7684 position\uFF0C\u56FA\u5B9A\u76EE\u6807\u4E5F\u8981\u96F6\u504F\u79FB\u952E\u3002`);
+    if (chains.length) lines.push(`\u9010\u9AA8\u65CB\u8F6C\uFF1A${brief(chains)}\u3002\u82E5\u9700\u652F\u6491\u3001\u6293\u63E1\u6216\u547D\u4E2D\u843D\u70B9\uFF0C\u7528 bb_call(name="rig") \u8BBE IK \u5E76\u6253 controller.position \u952E\uFF1B\u81EA\u7531\u6446\u52A8\u53EF\u4FDD\u7559 FK\u3002`);
+    const preview = !!(controls2.length || rules.length || chains.length);
+    return { text: [...lines, ...details].join("\n"), preview, advisory: !!details.length };
+  }
+
   // desktop/router.js
   function formatOf(id) {
     if (!Object.hasOwn(Formats, id)) throw Error(`\u672A\u77E5\u683C\u5F0F ${id}\uFF0Cformat \u53EF\u9009 ${Object.keys(Formats).join("\u3001")}`);
@@ -2202,12 +4259,16 @@
         if (matches(name)) entries.push(line);
       };
       if (section === "codecs") {
+        if (project.format?.animation_codec?.compileFile) add3("animations", "animations \xB7 \u6E38\u620F\u52A8\u753B\uFF08GeckoLib/\u57FA\u5CA9\u5BFC\u51FA\u65F6\u81EA\u52A8\u70D8\u7119 IK \u4E0E\u7EA6\u675F\uFF09");
+        if (project.format?.id === "geckolib_model") add3("gecko_geometry", "gecko_geometry \xB7 GeckoLib \u51E0\u4F55");
+        if (project[mappingKey]) for (const id of mappingCodecs) add3(id, `${id} \xB7 \u540C\u4E00\u53CC\u89C6\u89D2\u7C7B \xB7 1.21.1 NeoForge Mojmap GeckoLib 4.8.4`);
         for (const [id, codec] of Object.entries(Codecs)) {
           if (codec.compile && (id === "project" || codec === project.format.codec || codec.export_action && Condition(codec.export_action.condition))) add3(id, id);
         }
       } else if (section === "animations") {
         for (const clip of project.animations || []) {
-          add3(clip.name, `${clip.name} ${clip.uuid} ${clip.length}s ${clip.loop}`);
+          const status = project.format.bone_rig ? ` \xB7 ${rigReport(project, clip).text}` : "";
+          add3(clip.name, `${clip.name} ${clip.uuid} ${clip.length}s ${clip.loop}${status}`);
           for (const track of Object.values(clip.animators)) {
             for (const key of track.keyframes || []) {
               const label3 = `${clip.name}/${track.name}/${key.channel}`;
@@ -2242,21 +4303,24 @@
     }
     const names = (items) => items.slice(0, 24).map((x) => x.name).join(", ") + (items.length > 24 ? " \u2026" : "");
     const lines = [`${project.name} \xB7 ${project.format.id} \xB7 ${project.texture_width}\xD7${project.texture_height}`];
+    if (project[mappingKey]) lines.push('\u7B2C\u4E00\u3001\u7B2C\u4E09\u4EBA\u79F0\u5171\u7528\u7ED1\u5B9A \xB7 first_person / third_person \u7684 op:"show" \u67E5\u914D\u7F6E\uFF0Cop:"code" \u53D6\u540C\u4E00\u4EFD\u4EE3\u7801\u3002\u73A9\u5BB6\u5C42\u63A5\u5165\u67E5 bb_catalog(name="third_person")');
     for (const [label3, items] of [["\u7EC4", project.groups], ["\u5143\u7D20", project.elements], ["\u8D34\u56FE", project.textures], ["\u52A8\u753B", project.animations]]) {
       if (items?.length) lines.push(`${label3} ${items.length} \xB7 ${names(items)}`);
     }
+    if (project.format.bone_rig && project.format.animation_mode) lines.push(rigReport(project).text);
     return lines.join("\n");
   }
   function list(records) {
-    const projects = ModelProject.all.map(({ uuid, name, format, elements }) => ({ uuid, name, format: format.id, count: elements.length, revision: records[uuid]?.version }));
+    const projects = ModelProject.all.map(({ uuid, name, format, elements, [mappingKey]: mapping }) => ({ uuid, name, format: format.id, count: elements.length, revision: records[uuid]?.version, ...mapping && format.id === "geckolib_model" && { firstPerson: true } }));
     const formats = Object.keys(Formats);
-    const rows = projects.map((p) => `${p.uuid} ${p.name} (${p.format})${p.uuid === Project?.uuid ? " [\u5F53\u524D]" : ""}`);
+    const rows = projects.map((p) => `${p.uuid} ${p.name} (${p.format})${p.uuid === Project?.uuid ? " [\u5F53\u524D]" : ""}${p.firstPerson ? " [\u7B2C\u4E00\u3001\u7B2C\u4E09\u4EBA\u79F0]" : ""}`);
     const hidden = Boolean(globalThis.document?.hidden);
     return { projects, current: Project?.uuid ?? null, hidden, formats, text: `${rows.join("\n") || "\u6682\u65E0\u6253\u5F00\u7684\u5DE5\u7A0B"}
 \u53EF\u7528\u683C\u5F0F ${formats.join(", ")}` };
   }
   function exportFile(codec = "project") {
     if (codec === "project") return snapshot();
+    if (mappingCodecs.includes(codec)) return mappingCode(resolveMapping());
     if (codec === "animations") {
       const data = Project.format.animation_codec?.compileFile?.(Project.animations);
       if (!data) throw Error(`${Project.format.id} \u65E0\u6CD5\u5BFC\u51FA codec=animations`);
@@ -2277,13 +4341,24 @@
   }
   var serial = Promise.resolve();
   function createRouter({ fs, dir, handlers, debug = false }) {
-    async function preview(result, committed = false) {
+    const previews = /* @__PURE__ */ new Map();
+    let rendering;
+    function cachePreview(receipt, { image, text }) {
+      if (image?.length > 4 * 1024 * 1024) return;
+      previews.set(receipt, { image, text });
+      if (previews.size > 8) previews.delete(previews.keys().next().value);
+    }
+    async function preview(result, committed, { firstPerson, thirdPerson, rigPreview } = {}) {
       try {
-        const sheet = await handlers.render({ width: 512, height: 512, fitHeight: true, columns: 3, views: { front: [0, 0, -1], iso: [1, 0.65, -1], rear: [-1, 0.35, 1] } });
+        const options2 = rigPreview ?? (thirdPerson ? { thirdPerson: true, width: 512, height: 512 } : firstPerson ? { firstPerson: true, ...firstPerson } : { width: 512, height: 512, fitHeight: true, columns: 3, views: { front: [0, 0, -1], iso: [1, 0.65, -1], rear: [-1, 0.35, 1] } });
+        const sheet = await handlers.render(options2);
+        if (committed && !sheet?.image) throw Error("\u672A\u8FD4\u56DE\u56FE\u7247");
         result.image = sheet.image;
+        if (sheet.diagnostics && !result.text.includes(sheet.diagnostics)) result.text += `
+${sheet.diagnostics}`;
       } catch (error) {
         result.text += `
-${committed ? "\u7F16\u8F91\u5DF2\u63D0\u4EA4\uFF0C" : ""}\u9884\u89C8\u5931\u8D25\uFF1A${error.message}\uFF08\u7528 bb_render \u91CD\u65B0\u53D6\u56FE\uFF09`;
+${committed ? "\u7F16\u8F91\u5DF2\u63D0\u4EA4\uFF0C" : ""}${thirdPerson ? "\u7B2C\u4E09\u4EBA\u79F0" : firstPerson ? "\u7B2C\u4E00\u4EBA\u79F0" : rigPreview ? "\u9AA8\u67B6" : ""}\u9884\u89C8\u5931\u8D25\uFF1A${error.message}\uFF08\u7528 bb_render \u91CD\u65B0\u53D6\u56FE\uFF09`;
       }
     }
     fs.mkdirSync(dir, { recursive: true });
@@ -2308,10 +4383,10 @@ ${committed ? "\u7F16\u8F91\u5DF2\u63D0\u4EA4\uFF0C" : ""}\u9884\u89C8\u5931\u8D
       const ids = new Set([...model.elements ?? [], ...model.groups ?? []].map((item) => item.uuid).filter(Boolean));
       const matches = ModelProject.all.filter((p) => source && (state.projects[p.uuid]?.source === source || p.save_path === source) || name && projectName(p.name) === name || p.elements?.some((item) => ids.has(item.uuid)) || p.groups?.some((item) => ids.has(item.uuid)));
       if (!matches.length) return;
-      if (matches.length === 1) select(matches[0].uuid, false);
+      if (matches.length === 1) select2(matches[0].uuid, false);
       throw Error(`\u5339\u914D\u5230\u5DF2\u6709\u5DE5\u7A0B\uFF0C\u672A\u65B0\u5EFA\u6807\u7B7E\u3002\u7528 bb_attach \u7ED1\u5B9A\uFF1A${matches.map((p) => `${p.name} (${p.uuid})`).join("\u3001")}`);
     }
-    function select(id, recover = recoverable.has(id)) {
+    function select2(id, recover = recoverable.has(id)) {
       let project = ModelProject.all.find((p) => p.uuid === id);
       if (!project && recover && Object.hasOwn(state.projects, id)) {
         const model = JSON.parse(state.projects[id].content);
@@ -2333,14 +4408,15 @@ ${committed ? "\u7F16\u8F91\u5DF2\u63D0\u4EA4\uFF0C" : ""}\u9884\u89C8\u5931\u8D
       if (Project?.locked) throw Error(`\u5DE5\u7A0B ${Project.name} \u5DF2\u9501\u5B9A`);
       if (globalThis.Undo?.current_save) throw Error("\u7F16\u8F91\u8FDB\u884C\u4E2D\uFF0C\u5B8C\u6210\u540E\u91CD\u8BD5");
       if (op === "focus") {
-        select(args.project, false);
+        select2(args.project, false);
         return list(state.projects);
       }
       if (op === "preview") {
         const project3 = Project;
         if (!project3 || project3.uuid !== args.project || !ModelProject.all.includes(project3)) throw Error("\u5F53\u524D\u6807\u7B7E\u5DF2\u53D8\u5316");
         const result2 = { text: project3.name, project: project3.uuid };
-        if (project3.elements.length) await preview(result2);
+        if (args.firstPerson && args.thirdPerson) throw Error("\u9762\u677F\u9884\u89C8\u6BCF\u6B21\u53EA\u80FD\u9009\u62E9\u4E00\u4E2A\u89C6\u89D2");
+        if (project3.elements.length || args.firstPerson === true || args.thirdPerson === true) await preview(result2, false, { firstPerson: args.firstPerson === true, thirdPerson: args.thirdPerson === true });
         if (Project !== project3 || !ModelProject.all.includes(project3)) throw Error("\u5F53\u524D\u6807\u7B7E\u5DF2\u53D8\u5316");
         return result2;
       }
@@ -2348,15 +4424,27 @@ ${committed ? "\u7F16\u8F91\u5DF2\u63D0\u4EA4\uFF0C" : ""}\u9884\u89C8\u5931\u8D
       const receipt = state.receipts[key];
       if (receipt) {
         if (receipt.op !== op || args.project && args.project !== receipt.project) throw Error(`\u8BF7\u6C42 id ${id} \u5DF2\u7528\u4E8E ${receipt.op}\uFF0C\u5DE5\u7A0B ${receipt.project}`);
-        const { op: _, hasPreview, ...result2 } = receipt;
+        const { op: _, hasPreview, firstPerson: firstPerson2, rigPreview: rigPreview2, ...result2 } = receipt;
         if (receipt.closed || !receipt.revision) return result2;
         if (!recoverable.has(receipt.project) && !ModelProject.all.some((p) => p.uuid === receipt.project)) return unavailable(receipt.project);
-        const live = select(receipt.project);
-        if (hasPreview && state.projects[receipt.project]?.version === Number(receipt.revision) && !globalThis.Undo?.current_save && !Project?.locked) {
-          if (changedField(state.projects[receipt.project].content, snapshot()) === void 0) await preview(result2, true);
+        const live = select2(receipt.project);
+        if (opening) result2.opened = true;
+        const record = state.projects[receipt.project];
+        let current = record?.version === Number(receipt.revision);
+        if (hasPreview) {
+          const cached = previews.get(receipt);
+          if (current && cached) {
+            try {
+              current = !globalThis.Undo?.current_save && !Project?.locked && changedField(record.content, snapshot()) === void 0;
+            } catch {
+              current = false;
+            }
+          }
+          if (current && cached) Object.assign(result2, cached);
+          else result2.text += "\n\u539F\u81EA\u52A8\u9884\u89C8\u4E0D\u53EF\u7528\uFF0C\u7528 bb_render \u83B7\u53D6\u5F53\u524D\u5DE5\u7A0B\u753B\u9762\u3002";
         }
         if (!ModelProject.all.includes(live)) return unavailable(receipt.project);
-        if (state.projects[receipt.project]?.version !== Number(receipt.revision)) {
+        if (!current) {
           result2.text = `\u5386\u53F2\u56DE\u6267\uFF08\u7248\u672C ${receipt.revision}\uFF09\uFF0C\u7528 bb_inspect \u8BFB\u53D6\u6700\u65B0\u7248\u672C
 ${result2.text}`;
         }
@@ -2378,7 +4466,7 @@ ${result2.text}`;
         const record = Object.hasOwn(state.projects, projectId) && state.projects[projectId];
         if (!binding && !record?.owners?.includes(owner)) throw Error("\u5DE5\u7A0B\u672A\u7ED1\u5B9A\uFF0C\u5411 bb_attach \u4F20\u5165 project UUID");
         const resume = write && record && args.revision === String(record.version) && !args.shared;
-        project = select(projectId, resume || recoverable.has(projectId));
+        project = select2(projectId, resume || recoverable.has(projectId));
       }
       const uuid = project.uuid;
       const isOpen = () => Boolean(uuid) && project.uuid === uuid && ModelProject.all.includes(project);
@@ -2465,17 +4553,24 @@ ${result2.text}`;
         if (warning) result.text += `
 ${warning}`;
       }
-      if (show && args.preview !== false && !result.error && project.elements?.length && handlers.render) {
-        await preview(result, true);
-      }
+      const firstPerson = result.firstPersonPreview;
+      const rigPreview = result.rigPreview;
+      delete result.firstPersonPreview;
+      delete result.rigPreview;
+      const autoPreview = (rigPreview || firstPerson || show && args.preview !== false && project.elements?.length) && !result.error && handlers.render;
       if (!isCurrent()) return interrupted();
       if (opening) {
         result.opened = true;
         result.text += `
 \u5DF2\u6253\u5F00 ${project.name} \xB7 ${project.elements.length} \u4E2A\u5143\u7D20`;
       }
-      if (binding && !result.error && !prior?.owners?.includes(owner) && !args.plan?.curves?.length) {
-        result.text += '\n\u65B9\u76D2\u62DF\u5408\u53C2\u6570\uFF1Abb_catalog(name="curve")';
+      if (binding && !result.error && !prior?.owners?.includes(owner)) {
+        if (!args.plan?.curves?.length) result.text += '\n\u65B9\u76D2\u62DF\u5408\u53C2\u6570\uFF1Abb_catalog(name="curve")';
+        if (project.format.bone_rig && project.format.animation_mode && !project[mappingKey]) {
+          if (args.plan) result.text += `
+${rigReport(project).text}`;
+          result.text += '\n\u53EF\u52A8\u5B9E\u4F53\u548C\u673A\u6784\u5148\u8BBE groups.parent/origin\u3002\u6253\u952E\u524D\u7528 bb_call(name="constraint") \u67E5\u6539\u6301\u7EED\u8054\u52A8\u548C\u9650\u4F4D\uFF1B\u672B\u7AEF\u843D\u70B9\u7528 rig \u5EFA IK \u5E76\u7ED9 controller \u6253\u4F4D\u7F6E\u952E\u3002\u89C1 bb_help(topic="motion")\u3002';
+        }
       }
       const response = { ...result, project: uuid, revision: String(version2) };
       if (binding || write || prior?.content !== content) {
@@ -2485,18 +4580,40 @@ ${warning}`;
         const next = { projects: { ...state.projects, [uuid]: { owners, version: version2, content, createdBy, source } }, receipts: { ...state.receipts }, active: { ...state.active } };
         if (binding) next.active[owner] = uuid;
         if (binding || write) {
-          remember(next, key, { op, hasPreview: !!(show && response.image), text: response.text, project: uuid, revision: response.revision, error: response.error, partial: response.partial });
+          const hasPreview = !!(autoPreview || op === "call" && args.name === "batch" && response.image);
+          remember(next, key, { op, hasPreview, text: response.text, project: uuid, revision: response.revision, opened: response.opened, error: response.error, partial: response.partial });
         }
         commit(next);
+        const saved = next.receipts[key];
+        if (autoPreview) {
+          rendering = { key, op, project: uuid, response: { ...response } };
+          try {
+            await preview(response, true, { firstPerson, rigPreview });
+          } finally {
+            rendering = void 0;
+          }
+          if (!isCurrent()) return interrupted();
+        }
+        if (saved?.hasPreview) cachePreview(saved, response);
       }
       return response;
     }
     return (request) => {
+      if (rendering && rendering.key === JSON.stringify([request.owner, request.id])) {
+        const { op, project, response } = rendering;
+        if (request.op !== op || request.args?.project && request.args.project !== project) {
+          return Promise.resolve({ error: true, text: `\u8BF7\u6C42 id ${request.id} \u5DF2\u7528\u4E8E ${op}\uFF0C\u5DE5\u7A0B ${project}` });
+        }
+        if (!ModelProject.all.some((p) => p.uuid === project)) return Promise.resolve(unavailable(project));
+        return Promise.resolve({ ...response, text: `${response.text}
+\u7F16\u8F91\u5DF2\u63D0\u4EA4\uFF0C\u81EA\u52A8\u9884\u89C8\u4ECD\u5728\u751F\u6210\uFF0C\u53EF\u7528 bb_render \u53E6\u53D6\u753B\u9762\u3002` });
+      }
       const work = serial.then(async () => {
         const previous = Project;
         const { op, args } = request;
         const curveQuery = args?.name === "curve" && ["fit", "sample"].includes(args.args?.op ?? "fit");
-        const write = op === "edit" || op === "motion" || op === "call" && (args?.kind ?? "tool") === "tool" && !curveQuery;
+        const mappingQuery = Object.hasOwn(mappingHelp, args?.name) && ["show", "code", "preview"].includes(args.args?.op);
+        const write = op === "edit" || op === "motion" || op === "call" && (args?.kind ?? "tool") === "tool" && !curveQuery && !mappingQuery;
         const restore = !write && !["create", "load", "attach", "focus"].includes(op);
         try {
           return await execute(request, write);
@@ -2510,7 +4627,7 @@ ${warning}`;
   }
 
   // package.json
-  var version = "1.2.0";
+  var version = "1.3.0";
 
   // desktop/curve-profile.js
   var import_polygon_clipping = __toESM(require_polygon_clipping_umd(), 1);
@@ -2666,10 +4783,10 @@ ${warning}`;
   function join(left, right, tolerance, warnings, next) {
     const cosine = dot(left.t, right.t);
     if (cosine > 1 - Number.EPSILON) return;
-    const sides = [["n", "w"], ["binormal", "h"]];
-    for (const [axis, size2] of sides) {
+    const sides2 = [["n", "w"], ["binormal", "h"]];
+    for (const [axis, size2] of sides2) {
       const neighbors = next ? [left, next] : [left];
-      const occupied = neighbors.flatMap((part) => sides.filter(([other]) => Math.abs(dot(right[axis], part[other])) > 1 - 1e-10).map(([, dimension]) => part[dimension]));
+      const occupied = neighbors.flatMap((part) => sides2.filter(([other]) => Math.abs(dot(right[axis], part[other])) > 1 - 1e-10).map(([, dimension]) => part[dimension]));
       const relief2 = Math.min(0.011, right[size2] * 0.02, tolerance * 0.1);
       for (let i = 0; i < occupied.length && occupied.some((v) => Math.abs(right[size2] - v) < EPS); i++) {
         right[size2] -= relief2 * 2;
@@ -2822,12 +4939,12 @@ ${warning}`;
   }
   function slabs(ring, tolerance) {
     const xs = [...new Set(ring.map((p) => round(p[0])))].sort((a, b) => a - b);
-    const sides = edges(ring).filter(([a, b]) => a[0] !== b[0]);
+    const sides2 = edges(ring).filter(([a, b]) => a[0] !== b[0]);
     const bands = [];
     for (let i = 1; i < xs.length; i++) {
       const start = xs[i - 1], end = xs[i], mid = (start + end) / 2;
       if (end - start < EPS2) continue;
-      const hits = sides.filter(([a, b]) => a[0] > mid !== b[0] > mid).map(([a, b]) => {
+      const hits = sides2.filter(([a, b]) => a[0] > mid !== b[0] > mid).map(([a, b]) => {
         const slope = (b[1] - a[1]) / (b[0] - a[0]);
         return (x) => a[1] + (x - a[0]) * slope;
       }).sort((a, b) => a(mid) - b(mid));
@@ -2923,21 +5040,21 @@ ${warning}`;
     rotation[k] = (k === 1 ? -1 : 1) * r.basis.angle || 0;
     return { origin, rotation, from: origin.map((x, i) => round(x - half[i])), to: origin.map((x, i) => round(x + half[i])) };
   }
-  function discPoints({ center: [x, y], radius: radius2, sides, phase }) {
-    return Array.from({ length: sides }, (_, i) => {
-      const a = phase * Math.PI / 180 + (2 * i - 1) * Math.PI / sides;
+  function discPoints({ center: [x, y], radius: radius2, sides: sides2, phase }) {
+    return Array.from({ length: sides2 }, (_, i) => {
+      const a = phase * Math.PI / 180 + (2 * i - 1) * Math.PI / sides2;
       return [round(x + radius2 * Math.cos(a)), round(y + radius2 * Math.sin(a))];
     });
   }
   function fitDisc(spec, { rotation }) {
-    const { center, radius: radius2, sides, phase, maxCubes, depth } = spec;
-    const count = sides === 4 ? 1 : sides / 2;
-    const a = Math.PI / sides, apothem = radius2 * Math.cos(a), half = radius2 * Math.sin(a);
+    const { center, radius: radius2, sides: sides2, phase, maxCubes, depth } = spec;
+    const count = sides2 === 4 ? 1 : sides2 / 2;
+    const a = Math.PI / sides2, apothem = radius2 * Math.cos(a), half = radius2 * Math.sin(a);
     const relief2 = 0.011, inset = (count - 1) * relief2;
-    if (maxCubes < count) throw Error(`sides=${sides} \u7684\u5706\u76D8\u9700 maxCubes \u2265 ${count}\uFF0C\u5F53\u524D\u4E3A ${maxCubes}`);
+    if (maxCubes < count) throw Error(`sides=${sides2} \u7684\u5706\u76D8\u9700 maxCubes \u2265 ${count}\uFF0C\u5F53\u524D\u4E3A ${maxCubes}`);
     if (depth <= 2 * inset + EPS2) throw Error(`\u5706\u76D8\u539A\u5EA6\u4E0D\u8DB3\u4EE5\u9519\u5F00\u7AEF\u9762\uFF1Adepth=${depth}\uFF0C\u5EFA\u8BAE\u589E\u81F3 ${round(2 * inset + 1e-5)} \u6216\u66F4\u5927`);
     const cubes = Array.from({ length: count }, (_, i) => {
-      const angle = phase + i * 360 / sides, quarter = Math.round(angle / 90);
+      const angle = phase + i * 360 / sides2, quarter = Math.round(angle / 90);
       const tilt = angle - quarter * 90;
       if (rotation === "none" && Math.abs(tilt) > EPS2 || rotation === "java" && Math.abs(tilt - Math.round(tilt / 22.5) * 22.5) > EPS2) {
         throw Error(`\u5706\u76D8\u65CB\u8F6C\u9650\u5236\uFF1A${rotation === "none" ? "sides=4\uFF0Cphase \u4E3A 90\xB0 \u7684\u500D\u6570" : "sides \u53EF\u9009 4\u30018\u300116\uFF0Cphase \u4E3A 22.5\xB0 \u7684\u500D\u6570"}\uFF1B\u4FDD\u7559\u5F53\u524D\u53C2\u6570\u9700\u81EA\u7531\u65CB\u8F6C`);
@@ -2947,8 +5064,8 @@ ${warning}`;
       const level = Math.min(2 * i, 2 * (count - i) - 1);
       return cube2({ basis, x: x - u, y: x + u, lo: y - v, hi: y + v, level }, spec, relief2);
     });
-    const metrics = { method: "diameters", corners: sides, radialError: radius2 - apothem, gap: 0, notch: 0, outside: 0, missingArea: 0, extraArea: 0, islands: 1, holes: 0 };
-    return { cubes, metrics, samples: sides, error: inset, warnings: [] };
+    const metrics = { method: "diameters", corners: sides2, radialError: radius2 - apothem, gap: 0, notch: 0, outside: 0, missingArea: 0, extraArea: 0, islands: 1, holes: 0 };
+    return { cubes, metrics, samples: sides2, error: inset, warnings: [] };
   }
   function witnesses(ring, tolerance) {
     const result = [];
@@ -3084,13 +5201,13 @@ ${warning}`;
     if (paths.some((p) => !p) || paths[0].length + paths[1].length > maxCubes) return;
     capTip(paths, rails, true, width);
     capTip(paths, rails, false, width);
-    const sides = paths.flat().map(({ m, b, start, end }) => [[start, m * start + b], [end, m * end + b]]);
+    const sides2 = paths.flat().map(({ m, b, start, end }) => [[start, m * start + b], [end, m * end + b]]);
     const placed = [];
     for (const [index, path2] of paths.entries()) for (const [j, { start, end, m, b, cap }] of path2.entries()) {
       const scale2 = Math.hypot(1, m), dir = index ? -1 : 1;
       const u = (x2) => x2 * scale2 + b * m / scale2;
       const v = b / scale2;
-      const segments = sides.map((pair3) => pair3.map(([x2, y2]) => [(x2 + m * y2) / scale2, dir * ((y2 - m * x2) / scale2 - v)]));
+      const segments = sides2.map((pair3) => pair3.map(([x2, y2]) => [(x2 + m * y2) / scale2, dir * ((y2 - m * x2) / scale2 - v)]));
       const extend = (other) => other ? Math.min(width, 0.3 * (other.end - other.start)) : 0;
       const prev = path2[j - 1], next = path2[j + 1];
       let lo = u(start) - (dir * (prev?.m - m) > EPS2 ? extend(prev) : 0);
@@ -3178,16 +5295,16 @@ ${warning}`;
     return union;
   }
   function fitBands(ring, points2, { depth, tolerance, maxCubes }, rotation, relief2) {
-    const options = angles(ring, rotation).flatMap((a) => candidates(ring, a, tolerance));
-    if (!options.length) throw Error(`\u8F6E\u5ED3\u5185\u65E0\u5019\u9009\u65B9\u76D2\uFF1B\u51CF\u5C0F tolerance\uFF08\u5F53\u524D ${tolerance}\uFF09\u6216\u52A0\u5BBD\u8F6E\u5ED3`);
+    const options2 = angles(ring, rotation).flatMap((a) => candidates(ring, a, tolerance));
+    if (!options2.length) throw Error(`\u8F6E\u5ED3\u5185\u65E0\u5019\u9009\u65B9\u76D2\uFF1B\u51CF\u5C0F tolerance\uFF08\u5F53\u524D ${tolerance}\uFF09\u6216\u52A0\u5BBD\u8F6E\u5ED3`);
     const remaining = new Set(points2.keys()), placed = [];
     const size2 = area(ring), weight = size2 / points2.length;
     const interior = [];
     const xs = ring.map((p) => p[0]), start = Math.min(...xs), step = (Math.max(...xs) - start) / 40;
-    const sides = edges(ring);
+    const sides2 = edges(ring);
     for (let i = 0; i < 40; i++) {
       const x = start + (i + 0.5) * step;
-      const ys = sides.filter(([a, b]) => a[0] > x !== b[0] > x).map(([a, b]) => a[1] + (b[1] - a[1]) * (x - a[0]) / (b[0] - a[0])).sort((a, b) => a - b);
+      const ys = sides2.filter(([a, b]) => a[0] > x !== b[0] > x).map(([a, b]) => a[1] + (b[1] - a[1]) * (x - a[0]) / (b[0] - a[0])).sort((a, b) => a - b);
       for (let j = 0; j < ys.length; j += 2) {
         const count = Math.max(1, Math.min(40, Math.ceil(640 * step * (ys[j + 1] - ys[j]) / size2)));
         const h = (ys[j + 1] - ys[j]) / count;
@@ -3195,7 +5312,7 @@ ${warning}`;
       }
     }
     const projections = /* @__PURE__ */ new Map();
-    for (const r of options) {
+    for (const r of options2) {
       if (!projections.has(r.basis)) projections.set(r.basis, [...points2, ...interior.map((p) => p.point)].map(r.basis.local));
       r.hits = [];
       projections.get(r.basis).forEach(([a, b], i) => {
@@ -3207,14 +5324,14 @@ ${warning}`;
     while (placed.length < maxCubes) {
       let best;
       const repair = metrics?.notch > tolerance ? metrics.worst : null;
-      for (const r of options) {
+      for (const r of options2) {
         if (r.used) continue;
         r.score = r.hits.reduce((n, i) => n + (i < points2.length ? remaining.has(i) ? weight : 0 : interior[i - points2.length].weight), 0);
         if (repair && !boxDistance(r, r.basis.local(repair))) r.score += size2;
       }
-      options.sort((a, b) => b.score - a.score || b.area - a.area);
+      options2.sort((a, b) => b.score - a.score || b.area - a.area);
       let tries = 0;
-      for (const r of options) {
+      for (const r of options2) {
         if (r.used) continue;
         if (r.score <= EPS2 || tries >= 32) break;
         const exact = { ...r, lo: r.minimum, hi: r.maximum };
@@ -3308,7 +5425,7 @@ ${warning}`;
     bound = Math.max(bound, hypot(cap, sin(half), sin(half)));
     return { rows, cap, half, bound };
   }
-  function plan({ radius: radius2, maxCubes }) {
+  function plan2({ radius: radius2, maxCubes }) {
     let best;
     for (let n = 2; n * 5 + 1 <= maxCubes; n++) {
       const candidate = layout(n, maxCubes);
@@ -3318,7 +5435,7 @@ ${warning}`;
     return { ...best, scale: 2 * radius2 / (1 + best.bound) };
   }
   function spherePoints(spec) {
-    const { rows } = plan(spec), { origin, radius: radius2 } = spec;
+    const { rows } = plan2(spec), { origin, radius: radius2 } = spec;
     const points2 = [];
     function ends(v) {
       for (const sign of [1, -1]) points2.push(origin.map((x, i) => x + sign * radius2 * v[i]));
@@ -3333,7 +5450,7 @@ ${warning}`;
   var azimuth = (i, j, n) => 2 * PI * ((j + i * (Math.sqrt(5) - 1) / 2) % n / n - 0.5);
   function fitSphere(spec, { rotation }) {
     if (rotation !== "free") throw Error("sphere \u9700\u652F\u6301\u591A\u8F74\u81EA\u7531\u65CB\u8F6C\u7684\u683C\u5F0F\uFF0C\u4E14 axisOnly \u4E3A false \u6216\u7701\u7565");
-    const { rows, scale: scale2, cap, half, bound } = plan(spec), cubes = [];
+    const { rows, scale: scale2, cap, half, bound } = plan2(spec), cubes = [];
     const box = (sizes2, rotation2) => {
       const origin = spec.origin.slice();
       const corner = (sign) => origin.map((x, i) => x + sign * sizes2[i] * scale2);
@@ -3413,13 +5530,13 @@ helix\uFF1A\u4E09\u7EF4\u8F74\u7EBF start/end\uFF0C\u534A\u5F84 radius\uFF0C\u57
     if (schema.type === "array") return schema.items.type === "array" ? `${schema.minItems}\u2013${schema.maxItems} \u4E2A ${expected(schema.items)}` : `${schema.minItems} \u7EF4\u70B9\uFF08\u5404\u5750\u6807\u4E3A ${expected(schema.items)}\uFF09`;
     return `[${schema.minimum},${schema.maximum}] \u5185\u7684${schema.type === "integer" ? "\u6574\u6570" : "\u6709\u9650\u6570\u503C"}`;
   }
-  function normalize(input, sample = false) {
+  function normalize2(input, sample = false) {
     if (!input || !Object.hasOwn(modes, input.mode)) throw Error("curve.mode \u9700\u8981 profile\u3001disc\u3001sphere\u3001path \u6216 helix");
-    const fields = { ...common, ...modes[input.mode] };
+    const fields2 = { ...common, ...modes[input.mode] };
     for (const [key, value] of Object.entries(input)) {
       if (key === "mode") continue;
-      if (!Object.hasOwn(fields, key)) throw Error(`mode:"${input.mode}" \u4E0D\u63A5\u53D7\u53C2\u6570 ${key}`);
-      if (!valid(value, fields[key])) throw Error(`curve.${key} \u5E94\u4E3A ${expected(fields[key])}`);
+      if (!Object.hasOwn(fields2, key)) throw Error(`mode:"${input.mode}" \u4E0D\u63A5\u53D7\u53C2\u6570 ${key}`);
+      if (!valid(value, fields2[key])) throw Error(`curve.${key} \u5E94\u4E3A ${expected(fields2[key])}`);
     }
     const spec = { tolerance: 0.25, maxCubes: 16, ...input };
     if (spec.mode === "sphere") {
@@ -3436,13 +5553,13 @@ helix\uFF1A\u4E09\u7EF4\u8F74\u7EBF start/end\uFF0C\u534A\u5F84 radius\uFF0C\u57
     return spec;
   }
   function curveSample(input) {
-    const spec = normalize(input, true);
+    const spec = normalize2(input, true);
     if (spec.mode === "sphere") return spherePoints(spec);
     if (spec.mode === "disc") return discPoints(spec);
     return spec.mode === "profile" ? profilePoints(spec) : samplePath(spec);
   }
   function solveCurve(input, format) {
-    const spec = normalize(input);
+    const spec = normalize2(input);
     if (!spec.name) throw Error("\u63D0\u4EA4\u66F2\u7EBF\u5FC5\u586B name");
     const java = ["java_block", "java_item"].includes(format.id);
     const rotation = spec.axisOnly || format.rotate_cubes === false ? "none" : java || format.rotation_limit === true ? "java" : "free";
@@ -3490,7 +5607,7 @@ helix\uFF1A\u4E09\u7EF4\u8F74\u7EBF start/end\uFF0C\u534A\u5F84 radius\uFF0C\u57
   var auditHelp = `bb_audit({near: 0.01}) \u68C0\u67E5\u9759\u6001\u65B9\u76D2\uFF0C\u8BA1\u5165\u81EA\u8EAB\u548C\u7EC4\u65CB\u8F6C\u3002\u5E73\u884C\u9762\u6295\u5F71\u91CD\u53E0\u9762\u79EF > 0 \u4E14\u95F4\u8DDD \u2264 near \u65F6\uFF0C\u6309\u91CD\u5408\u9762\u3001\u8FD1\u9762\u3001\u53CD\u5411\u9762\u8BA1\u6570\u3002\u4F53\u79EF\u76F8\u4EA4\u5019\u9009\u542B\u659C\u7A7F\u548C\u6709\u610F\u642D\u63A5\u3002
 \u5185\u85CF\u8BA1\u5165\u539F\u59CB\u603B\u6570\u3002\u906E\u6321\u76D2\u987B\u540C\u7236\u7EC4\u3001\u53EF\u89C1\u3001\u5C01\u95ED\u4E14\u4E0D\u900F\u660E\u3002\u65E0\u7EB9\u7406\u7070\u6A21\u6309\u4E0D\u900F\u660E\u5904\u7406\uFF1B\u900F\u660E\u6216\u65E0\u6CD5\u6838\u5B9E\u7684\u8D34\u56FE\u4E0D\u4F5C\u906E\u6321\u3002
 ${relief} \u52A8\u753B\u3001\u7F51\u683C\u3001\u53CC\u9762\u6216\u81EA\u5B9A\u4E49\u6750\u8D28\u53E6\u67E5\u5B9E\u9645\u6E32\u67D3\u6548\u679C\u3002`;
-  function vector(value, fallback, label3) {
+  function vector3(value, fallback, label3) {
     const result = value ?? fallback;
     if (!Array.isArray(result) || result.length !== 3 || result.some((part) => typeof part !== "number" || !Number.isFinite(part))) {
       throw new Error(`${label3} \u9700\u4E3A [x,y,z]\uFF0C\u5404\u9879\u4E3A\u6709\u9650\u6570\u503C\u3002`);
@@ -3512,7 +5629,7 @@ ${relief} \u52A8\u753B\u3001\u7F51\u683C\u3001\u53CC\u9762\u6216\u81EA\u5B9A\u4E
   function length2(a) {
     return Math.sqrt(dot2(a, a));
   }
-  function normalize2(a) {
+  function normalize3(a) {
     const size2 = length2(a);
     return size2 <= EPSILON ? [0, 0, 0] : scale(a, 1 / size2);
   }
@@ -3524,8 +5641,8 @@ ${relief} \u52A8\u753B\u3001\u7F51\u683C\u3001\u53CC\u9762\u6216\u81EA\u5B9A\u4E
     return [cz * afterY[0] - sz * afterY[1], sz * afterY[0] + cz * afterY[1], afterY[2]];
   }
   function applyGroup(point2, group) {
-    const pivot = vector(group.origin, [0, 0, 0], `\u7EC4 ${group.name ?? ""} origin`);
-    return add(pivot, rotate(subtract(point2, pivot), vector(group.rotation, [0, 0, 0], `\u7EC4 ${group.name ?? ""} rotation`)));
+    const pivot = vector3(group.origin, [0, 0, 0], `\u7EC4 ${group.name ?? ""} origin`);
+    return add(pivot, rotate(subtract(point2, pivot), vector3(group.rotation, [0, 0, 0], `\u7EC4 ${group.name ?? ""} rotation`)));
   }
   function faceCorners(box, face2) {
     const origin = add(box.center, scale(box.axes[face2.axis], box.half[face2.axis] * face2.sign));
@@ -3614,44 +5731,44 @@ ${relief} \u52A8\u753B\u3001\u7F51\u683C\u3001\u53CC\u9762\u6216\u81EA\u5B9A\u4E
     return {
       boxes: cubes.map((cube3, index) => {
         const name = cube3.name || `\u65B9\u76D2 ${index + 1}`;
-        const from = vector(cube3.from, null, `${name} from`), to = vector(cube3.to, null, `${name} to`);
+        const from = vector3(cube3.from, null, `${name} from`), to = vector3(cube3.to, null, `${name} to`);
         if (from.some((value, axis) => to[axis] < value)) throw new Error(`${name} \u5404\u8F74\u9700\u6EE1\u8DB3 from \u2264 to\u3002`);
-        const origin = vector(cube3.origin, [0, 0, 0], `${name} origin`);
-        const rotation = vector(cube3.rotation, [0, 0, 0], `${name} rotation`);
+        const origin = vector3(cube3.origin, [0, 0, 0], `${name} origin`);
+        const rotation = vector3(cube3.rotation, [0, 0, 0], `${name} rotation`);
         const half = from.map((value, axis) => (to[axis] - value) / 2 + (cube3.inflate ?? 0));
         if (half.some((value) => !Number.isFinite(value) || value < 0)) throw new Error(`${name} \u5404\u8F74\u5C3A\u5BF8 to - from + 2 \xD7 inflate \u9700\u4E3A\u975E\u8D1F\u6709\u9650\u6570\u503C\u3002`);
         let center = from.map((value, axis) => (value + to[axis]) / 2);
-        let axes3 = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+        let axes5 = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
         center = add(origin, rotate(subtract(center, origin), rotation));
-        axes3 = axes3.map((axis) => rotate(axis, rotation));
+        axes5 = axes5.map((axis) => rotate(axis, rotation));
         const groups = groupPath(cube3.parent);
         const scaled = cube3.rescale || cube3.stretch?.some((value) => value !== 1);
         let reliable = !scaled;
         for (const group of groups) {
           center = applyGroup(center, group);
-          const groupRotation = vector(group.rotation, [0, 0, 0], `\u7EC4 ${group.name ?? ""} rotation`);
-          axes3 = axes3.map((axis) => rotate(axis, groupRotation));
+          const groupRotation = vector3(group.rotation, [0, 0, 0], `\u7EC4 ${group.name ?? ""} rotation`);
+          axes5 = axes5.map((axis) => rotate(axis, groupRotation));
           if (group.type !== "group" && group.constructor?.name !== "Group") reliable = false;
           if (group.scale && group.scale.some((value) => value !== 1)) {
             reliable = false;
             notes.push(`\u672A\u8BA1\u5165\u7EC4\u201C${group.name ?? "\u672A\u547D\u540D"}\u201D\u7684 scale\u3002`);
           }
         }
-        axes3 = axes3.map(normalize2);
+        axes5 = axes5.map(normalize3);
         if (scaled) notes.push(`\u672A\u8BA1\u5165 ${name} \u7684 rescale \u6216 stretch\u3002`);
         if (half.some((value) => value <= EPSILON)) notes.push(`${name} \u6309\u96F6\u539A\u5EA6\u5904\u7406\uFF0C\u4EC5\u67E5\u6709\u9762\u79EF\u7684\u9762\u3002`);
-        const extent = center.map((_, i) => axes3.reduce((sum, axis, j) => sum + Math.abs(axis[i]) * half[j], 0));
+        const extent = center.map((_, i) => axes5.reduce((sum, axis, j) => sum + Math.abs(axis[i]) * half[j], 0));
         const box = {
           name: `${name}#${cube3.uuid ?? index + 1}`,
           center,
-          axes: axes3,
+          axes: axes5,
           half,
           extent,
           parent: cube3.parent ?? "root",
           reliable,
           generated: index >= oldCount
         };
-        box.surfaces = FACE_AXES.filter(({ axis, face: face2 }) => cube3.faces?.[face2] && cube3.faces[face2].texture !== null && half.every((size2, i) => axis === i || size2 > EPSILON)).map((face2) => ({ ...face2, corners: faceCorners(box, face2), normal: scale(axes3[face2.axis], face2.sign) }));
+        box.surfaces = FACE_AXES.filter(({ axis, face: face2 }) => cube3.faces?.[face2] && cube3.faces[face2].texture !== null && half.every((size2, i) => axis === i || size2 > EPSILON)).map((face2) => ({ ...face2, corners: faceCorners(box, face2), normal: scale(axes5[face2.axis], face2.sign) }));
         box.opaque = reliable && solid(cube3) && groups.every(solid) && box.surfaces.length === 6 && box.surfaces.every(({ face: face2 }) => opaqueFace(cube3.faces[face2], opacity));
         return box;
       }),
@@ -3853,25 +5970,25 @@ ${relief} \u52A8\u753B\u3001\u7F51\u683C\u3001\u53CC\u9762\u6216\u81EA\u5B9A\u4E
   // desktop/model.js
   var directions = ["north", "east", "south", "west", "up", "down"];
   var string = { type: "string", minLength: 1 };
-  var vector2 = (length3) => ({ type: "array", items: { type: "number" }, minItems: length3, maxItems: length3 });
+  var vector4 = (length3) => ({ type: "array", items: { type: "number" }, minItems: length3, maxItems: length3 });
   var object = (properties, required = []) => ({ type: "object", properties, required, additionalProperties: false });
   var list2 = (items) => ({ type: "array", items });
   var size = { type: "integer", minimum: 1, maximum: 4096 };
   var color = { type: "string", pattern: "^#[a-fA-F0-9]{6}([a-fA-F0-9]{2})?$" };
-  var face = object({ uv: vector2(4), texture: string, rotation: { type: "integer", enum: [0, 90, 180, 270] } }, ["uv"]);
+  var face = object({ uv: vector4(4), texture: string, rotation: { type: "integer", enum: [0, 90, 180, 270] } }, ["uv"]);
   var faceMap = (item) => ({ ...object(Object.fromEntries(directions.map((key) => [key, item]))), minProperties: 1 });
-  var transform = { from: vector2(3), to: vector2(3), origin: vector2(3), rotation: vector2(3) };
+  var transform = { from: vector4(3), to: vector4(3), origin: vector4(3), rotation: vector4(3) };
   var shape = {
     name: string,
     ...transform,
     texture: { ...string, description: "\u5DF2\u6709\u7EB9\u7406\u540D\u6216 UUID\u3002" },
     inflate: { type: "number", description: "\u6BCF\u9762\u5916\u6269\u91CF\uFF08\u6A21\u578B\u5355\u4F4D\uFF09\uFF0C\u8D1F\u503C\u5185\u6536\u3002" },
-    uv: { anyOf: [vector2(2), vector2(4)], description: "\u5C55\u5F00\u8D77\u70B9 [u,v] \u6216\u516D\u9762\u5171\u7528\u77E9\u5F62 [u1,v1,u2,v2]\uFF0C\u4E0E faces \u4E92\u65A5\u3002" },
+    uv: { anyOf: [vector4(2), vector4(4)], description: "\u5C55\u5F00\u8D77\u70B9 [u,v] \u6216\u516D\u9762\u5171\u7528\u77E9\u5F62 [u1,v1,u2,v2]\uFF0C\u4E0E faces \u4E92\u65A5\u3002" },
     faces: faceMap(face)
   };
   var editSchema = object({
     uvSize: { type: "array", items: size, minItems: 2, maxItems: 2, description: "\u5DE5\u7A0B\u903B\u8F91 UV [\u5BBD,\u9AD8]\uFF0C\u4EC5\u653E\u7F6E\u9996\u4E2A\u5143\u7D20\u524D\u53EF\u8BBE\u3002" },
-    groups: list2(object({ name: string, origin: vector2(3), rotation: vector2(3), parent: string }, ["name"])),
+    groups: list2(object({ name: string, origin: vector4(3), rotation: vector4(3), parent: string }, ["name"])),
     cubes: list2(object({ ...shape, group: string }, ["name", "from", "to"])),
     curves: curvesSchema,
     modify: { ...list2(object({ ...shape, uuid: string, faces: faceMap({ ...object(face.properties), minProperties: 1 }) })), description: "\u7528 uuid \u6216\u552F\u4E00 name \u5B9A\u4F4D\u65B9\u76D2\uFF0C\u53EA\u4F20\u6539\u52A8\u5B57\u6BB5\u3002" },
@@ -3880,14 +5997,15 @@ ${relief} \u52A8\u753B\u3001\u7F51\u683C\u3001\u53CC\u9762\u6216\u81EA\u5B9A\u4E
       width: size,
       height: size,
       fill: color,
-      rectangles: list2({ anyOf: [object({ uv: vector2(4), color }, ["uv", "color"]), ...["x y w h", "x y width height", "x1 y1 x2 y2"].map((fields) => {
-        const keys = fields.split(" ");
+      rectangles: list2({ anyOf: [object({ uv: vector4(4), color }, ["uv", "color"]), ...["x y w h", "x y width height", "x1 y1 x2 y2"].map((fields2) => {
+        const keys = fields2.split(" ");
         return object({ ...Object.fromEntries(keys.map((k) => [k, { type: "integer" }])), color }, [...keys, "color"]);
       })] })
     }, ["name", "width", "height"])
   });
   var editHelp = `bb_create.plan \u793A\u4F8B\uFF1A{"groups":[{"name":"body","origin":[0,2,0]}],"cubes":[{"name":"torso","group":"body","from":[-2,0,-1],"to":[2,4,1]}],"texture":{"name":"skin","width":16,"height":16,"fill":"#345678"}}
 groups \u5148\u7236\u540E\u5B50\u3002from\u3001to\u3001origin \u7528\u6A21\u578B\u5750\u6807 [x,y,z]\uFF0Crotation \u7528\u5EA6\u3002modify \u6309 uuid \u6216\u552F\u4E00 name \u5B9A\u4F4D\uFF0C\u53EA\u6539\u6240\u4F20\u5B57\u6BB5\u3002\u65B9\u76D2\u6216\u9762\u7684 texture \u53EF\u7528\u7EB9\u7406\u540D\u6216 UUID\u3002
+\u53EF\u52A8\u5B9E\u4F53\u548C\u673A\u6784\u7528 groups \u5EFA\u5173\u8282\u94FE\uFF0Corigin \u653E\u5728\u8F6C\u8F74\uFF0C\u65B9\u76D2\u7528 group \u6302\u5230\u5BF9\u5E94\u9AA8\u9ABC\u3002\u7070\u6A21\u9636\u6BB5\u5C31\u533A\u5206\u9A71\u52A8\u9AA8\u4E0E\u4ECE\u52A8\u9AA8\uFF0C\u6309\u7ED3\u6784\u914D\u7F6E\u6301\u7EED\u8054\u52A8\u548C\u9650\u4F4D\uFF0C\u67E5 bb_catalog(name="constraint")\u3002\u7528 bb_inspect(section="groups") \u548C bb_render(rig:true) \u6838\u5BF9\uFF0C\u518D\u6309\u63A5\u89E6\u5173\u7CFB\u914D\u7F6E IK\uFF0C\u89C1 bb_help(topic="motion")\u3002
 ${curveHint}
 \u65B0\u76D2\u9ED8\u8BA4\u81EA\u52A8\u5C55\u5F00\u3002uv:[u,v] \u6307\u5B9A\u8D77\u70B9\uFF0C\u5C55\u5F00\u5BBD 2\xD7(X+Z)\u3001\u9AD8 Y+Z\u3002uv:[u1,v1,u2,v2] \u8BA9\u516D\u9762\u5171\u7528\u77E9\u5F62\u3002\u9010\u9762\u5E03\u5C40\u6539\u7528 faces\uFF0C\u65B0\u76D2\u7ED9\u9F50\u516D\u9762\uFF0C\u5982 north:{uv:[0,0,4,4],rotation:90}\u3002\u5DF2\u6709\u9010\u9762\u5E03\u5C40\u53EF\u53EA\u6539 faces:{north:{texture:"skin"}}\u3002
 uvSize:[256,256] \u8BBE\u7F6E\u5DE5\u7A0B\u903B\u8F91\u5BBD\u9AD8\uFF0C\u4EC5\u9650\u672A\u653E\u7F6E\u5143\u7D20\u65F6\u3002texture.rectangles \u7528\u4F4D\u56FE\u50CF\u7D20\uFF0C\u5982 {uv:[\u5DE6,\u4E0A,\u53F3,\u4E0B],color:"#RRGGBB"}\u3002\u50CF\u7D20\u5750\u6807\uFF1DUV \u5750\u6807\xD7\u4F4D\u56FE\u5C3A\u5BF8\xF7\u903B\u8F91\u5C3A\u5BF8\u3002
@@ -4243,9 +6361,14 @@ ${r.name} \xB7 ${r.count}/${r.maxCubes} \u76D2\uFF0C`;
         items: {
           type: "object",
           additionalProperties: false,
-          required: ["bone", "channel", "keyframes"],
+          required: ["channel", "keyframes"],
+          oneOf: [
+            { required: ["bone"], properties: { bone: { type: "string" }, controller: { type: "null" } } },
+            { required: ["controller"], properties: { bone: { type: "null" }, controller: { type: "string" }, channel: { const: "position" } } }
+          ],
           properties: {
-            bone: { type: "string", minLength: 1, description: "\u9AA8\u9ABC\u7EC4\u540D\u6216 UUID\u3002" },
+            bone: { type: "string", minLength: 1, description: "\u9AA8\u9ABC\u7EC4\u6216 IK \u63A7\u5236\u5668\u7684\u540D\u79F0\u6216 UUID\u3002\u4E0E controller \u4E8C\u9009\u4E00\u3002" },
+            controller: { type: "string", minLength: 1, description: "IK \u63A7\u5236\u5668\u6216\u6781\u70B9\u7A7A\u7269\u4F53\u7684\u540D\u79F0\u6216 UUID\u3002\u4EC5 position\uFF0C\u503C\u4E3A\u76F8\u5BF9\u521D\u59CB\u4F4D\u7F6E\u7684\u504F\u79FB\u3002" },
             channel: { type: "string", enum: channels },
             ...curves,
             keyframes: {
@@ -4277,6 +6400,12 @@ ${r.name} \xB7 ${r.count}/${r.maxCubes} \u76D2\uFF0C`;
   };
   var motionHelp = `tracks \u6309\u9AA8\u9ABC\u7EC4\u540D\u6216 UUID \u6307\u5B9A position\u3001rotation\u3001scale\u3002\u5173\u952E\u5E27\u65F6\u95F4\u4E3A\u79D2\uFF0C\u6309\u5347\u5E8F\u6392\u5217\uFF0C\u95F4\u9694\u81F3\u5C11 0.001 \u79D2\u3002value \u4E3A\u6807\u91CF\u6216 XYZ\uFF0Crotation \u7528\u5EA6\u3002interpolation \u53EF\u9009 linear\u3001catmullrom\u3001bezier\u3001step\u3002\u65B0\u5EFA\u4F20 name\uFF0C\u4FEE\u6539\u4F20 animation_id\uFF0C\u4E8C\u9009\u4E00\u3002
 \u793A\u4F8B\uFF1A{"revision":"1","name":"turn","length":1.2,"tracks":[{"bone":"head","channel":"rotation","interpolation":"linear","keyframes":[{"time":0,"value":0},{"time":0.25,"value":[0,25,0]},{"time":1.2,"value":0}]}]}
+\u6BCF\u8F68\u7528 bone \u6216 controller \u4E8C\u9009\u4E00\u3002controller \u6309\u540D\u79F0\u6216 UUID \u6307\u5B9A\u63A7\u5236\u5668\u6216\u6781\u70B9\u7A7A\u7269\u4F53\uFF0C\u53EA\u5199 position\uFF0C\u76F8\u5BF9\u521D\u59CB\u4F4D\u7F6E\u504F\u79FB\u3002bone \u4E5F\u53EF\u6307\u5B9A\u63A7\u5236\u5668\uFF0C\u540C\u540D\u65F6\u4F18\u5148\u9AA8\u9ABC\u7EC4\u3002IK \u9700\u5728\u5F53\u524D\u52A8\u753B\u7ED9\u63A7\u5236\u5668\u81F3\u5C11\u4E00\u4E2A\u4F4D\u7F6E\u952E\uFF0C\u56FA\u5B9A\u76EE\u6807\u53EF\u5728 0 \u79D2\u5199\u96F6\u504F\u79FB\u3002
+\u591A\u9AA8\u52A8\u753B\u5148\u67E5 bb_catalog(name="constraint")\uFF0C\u7528 bb_call(name="constraint",args:{}) \u56DE\u8BFB\u5E76\u590D\u7528\u3002\u8DE8\u94FE\u8DDF\u968F\u7528 copy_position\uFF0C\u6BD4\u4F8B\u6216\u53CD\u5411\u4F20\u52A8\u7528 copy_rotation\uFF0C\u5173\u8282\u6D3B\u52A8\u8303\u56F4\u548C\u6ED1\u8F68\u884C\u7A0B\u7528 limit_rotation / limit_position\u3002\u590D\u5236\u8F74\u53EA\u7ED9\u9A71\u52A8\u7AEF\u6253\u952E\uFF1B\u9650\u4F4D\u8F74\u4ECD\u9700\u52A8\u4F5C\u8F93\u5165\u3002\u7EA6\u675F\u4F5C\u7528\u4E8E\u6574\u4E2A\u5DE5\u7A0B\uFF0C\u4E34\u65F6\u63A5\u89E6\u4E0D\u8981\u7ED1\u6C38\u4E45\u8DDF\u968F\u3002
+\u843D\u811A\u652F\u6491\u3001\u6293\u63E1\u3001\u51FB\u6253\u7B49\u6709\u660E\u786E\u672B\u7AEF\u76EE\u6807\u65F6\u7528 IK\uFF1B\u63A7\u5236\u5668\u653E\u5728\u53D7\u63A7\u94FE\u5916\uFF0C\u6309\u9700\u7528 pole \u6307\u5B9A\u8098\u819D\u5F2F\u66F2\u65B9\u5411\u3002\u81EA\u7531\u6446\u52A8\u53EF\u7528 FK\u3002\u5DF2\u6709 upper \u2192 forearm \u2192 hand \u4E09\u7EA7\u7EC4\uFF0Chand \u521D\u59CB\u8F74\u5FC3\u4E3A [4,0,0] \u65F6\uFF1A
+\u5148 bb_call\uFF1A{"revision":"1","name":"rig","args":{"items":[{"type":"ik","name":"grip","source":"upper","target":"hand","position":[4,0,0]}]}}
+\u518D bb_motion\uFF08\u7528\u6700\u65B0 revision\uFF09\uFF1A{"revision":"2","name":"reach","tracks":[{"controller":"grip","channel":"position","keyframes":[{"time":0,"value":0},{"time":0.5,"value":[0,2,-1]}]}]}
+\u7528 bb_render(rig:true) \u68C0\u67E5\u4E2D\u95F4\u5E27\u548C\u63A5\u89E6\u70B9\uFF0C\u786E\u8BA4\u5F53\u524D\u7247\u6BB5\u7684\u76EE\u6807\u6709\u4F4D\u7F6E\u952E\uFF1B\u6781\u70B9\u952E\u4E0D\u80FD\u6FC0\u6D3B\u76EE\u6807\u3002\u4FDD\u7559\u63A7\u5236\u5668\uFF0C\u5BFC\u51FA\u52A8\u753B\u65F6\u518D\u70D8\u7119\u3002
 \u539F\u751F Bezier \u7684 handles \u653E\u5728\u8D77\u70B9\u952E\uFF0C\u5305\u542B outgoing \u548C incoming \u63A7\u5236\u70B9\u3002\u8BE5\u952E\u4E0E\u4E0B\u4E00\u952E\u5747\u8BBE bezier\u3002GeckoLib \u7528 linear \u63D2\u503C\u548C\u7EC8\u70B9\u952E easing\uFF0C\u5982 easeInOutSine\u3002\u66FF\u6362\u540C\u4E00\u65F6\u95F4\u7684\u5355\u503C\u952E\u9700 replace:true\u3002\u7701\u7565 length \u65F6\u53D6\u539F\u65F6\u957F\u4E0E\u672C\u6B21\u672B\u952E\u65F6\u95F4\u7684\u8F83\u5927\u503C\uFF0C\u663E\u5F0F\u503C\u4E0D\u53EF\u77ED\u4E8E\u8BE5\u503C\u3002\u5FAA\u73AF\u68C0\u67E5\u9996\u5C3E\u59FF\u6001\uFF0C\u5B8C\u6574\u8F6C\u5708\u53EF\u7528 360\xB0\u3002`;
   function resolve2(items, id, kind) {
     const exact = items.find((item) => item.uuid === id);
@@ -4290,28 +6419,34 @@ ${r.name} \xB7 ${r.count}/${r.maxCubes} \u76D2\uFF0C`;
   function planTracks(args, animation, gecko) {
     if (!Array.isArray(args.tracks) || !args.tracks.length) throw new Error("tracks \u81F3\u5C11\u9700\u8981 1 \u6761\u8F68\u9053\u3002");
     const seen = /* @__PURE__ */ new Set();
-    return args.tracks.map((track) => {
-      const group = resolve2(Group.all, track.bone, "\u9AA8\u9ABC");
+    const controllers = globalThis.NullObject?.all ?? [];
+    return args.tracks.map((track, index) => {
+      if (track.bone !== void 0 === (track.controller !== void 0)) throw new Error(`tracks[${index}] \u9700\u6307\u5B9A bone \u6216 controller\uFF0C\u4E8C\u9009\u4E00\u3002`);
+      const idOrName = track.controller ?? track.bone;
+      const control = track.controller !== void 0 || controllers.some((o) => o.uuid === idOrName) || !Group.all.some((o) => o.uuid === idOrName || o.name === idOrName) && controllers.some((o) => o.name === idOrName);
+      const group = control ? resolve2(controllers, idOrName, "\u63A7\u5236\u5668") : resolve2(Group.all, idOrName, "\u9AA8\u9ABC");
       const { channel, keyframes } = track;
       const label3 = `${group.name}.${channel}`;
+      if (control && channel !== "position") throw new Error(`\u63A7\u5236\u5668 ${label3} \u4EC5\u652F\u6301 position \u901A\u9053\u3002`);
+      if (control && group.locked) throw new Error(`\u63A7\u5236\u5668 ${group.name} \u5DF2\u9501\u5B9A\u3002`);
       if (!channels.includes(channel)) throw new Error(`${label3} \u4E0D\u652F\u6301\u901A\u9053\u201C${channel}\u201D\uFF0C\u53EF\u9009 ${channels.join("\u3001")}\u3002`);
       if (!Array.isArray(keyframes) || !keyframes.length) throw new Error(`${label3}.keyframes \u81F3\u5C11\u9700\u8981 1 \u4E2A\u5173\u952E\u5E27\u3002`);
       const id = `${group.uuid}.${channel}`;
       if (seen.has(id)) throw new Error(`${label3} \u91CD\u590D\u3002`);
       seen.add(id);
       const old = animation?.animators[group.uuid]?.[channel] ?? [];
-      const keys = keyframes.map(({ time, value, handles, ...options }, index) => {
-        if (!Number.isFinite(time) || time < 0 || index && time - keyframes[index - 1].time < 1e-3) throw new Error(`${label3}.keyframes[${index}].time=${time}\uFF0C\u9700\u975E\u8D1F\u4E14\u6BD4\u4E0A\u4E00\u952E\u81F3\u5C11\u5927 0.001 \u79D2\u3002`);
-        const xyz = Array.isArray(value) ? value : [value, value, value];
-        if (xyz.length !== 3 || !xyz.every(Number.isFinite)) throw new Error(`${label3} ${time}s \u7684 value \u9700\u4E3A\u6709\u9650\u6807\u91CF\u6216 3 \u4E2A\u6709\u9650 XYZ \u6570\u503C\u3002`);
+      const keys = keyframes.map(({ time, value, handles, ...options2 }, index2) => {
+        if (!Number.isFinite(time) || time < 0 || index2 && time - keyframes[index2 - 1].time < 1e-3) throw new Error(`${label3}.keyframes[${index2}].time=${time}\uFF0C\u9700\u975E\u8D1F\u4E14\u6BD4\u4E0A\u4E00\u952E\u81F3\u5C11\u5927 0.001 \u79D2\u3002`);
+        const xyz2 = Array.isArray(value) ? value : [value, value, value];
+        if (xyz2.length !== 3 || !xyz2.every(Number.isFinite)) throw new Error(`${label3} ${time}s \u7684 value \u9700\u4E3A\u6709\u9650\u6807\u91CF\u6216 3 \u4E2A\u6709\u9650 XYZ \u6570\u503C\u3002`);
         const matches = old.filter((key) => Math.abs(key.time - time) < 1e-3);
         const existing = matches[0];
         if (matches.length > 1) throw new Error(`${label3} ${time}s \u9644\u8FD1\u6709 ${matches.length} \u4E2A\u5173\u952E\u5E27\uFF0C\u9700\u5148\u5C06\u5B83\u4EEC\u9519\u5F00\u81F3\u5C11 0.001 \u79D2\u3002`);
         if (existing && Math.abs(existing.time - time) > 1e-7) throw new Error(`${label3} ${time}s \u4E0E\u5DF2\u6709\u5173\u952E\u5E27 ${existing.time}s \u95F4\u9694\u4E0D\u8DB3 0.001 \u79D2\u3002`);
         if (existing && !args.replace) throw new Error(`${label3} \u5DF2\u6709 ${time}s \u5173\u952E\u5E27\uFF0C\u66FF\u6362\u9700\u8BBE replace:true\u3002`);
         if (existing && (existing.data_points.length !== 1 || axes2.some((axis) => !Number.isFinite(Number(existing.get(axis)))))) throw new Error(`${label3} ${time}s \u542B\u591A\u503C\u6216\u8868\u8FBE\u5F0F\uFF0Creplace \u4EC5\u652F\u6301\u5355\u503C\u6570\u503C\u952E\u3002`);
-        const interpolation2 = options.interpolation ?? track.interpolation ?? existing?.interpolation ?? "linear";
-        const easing = options.easing ?? track.easing;
+        const interpolation2 = options2.interpolation ?? track.interpolation ?? existing?.interpolation ?? "linear";
+        const easing = options2.easing ?? track.easing;
         if (!interpolations.includes(interpolation2)) throw new Error(`\u672A\u77E5 interpolation \u201C${interpolation2}\u201D\uFF0C\u53EF\u9009 ${interpolations.join("\u3001")}\u3002`);
         if (gecko && ["bezier", "step"].includes(interpolation2)) throw new Error(`GeckoLib \u4E0D\u652F\u6301 interpolation \u201C${interpolation2}\u201D\uFF0C\u6539\u7528 linear \u548C easing\u3002`);
         if (easing !== void 0 && (!gecko || !easings.includes(easing) || interpolation2 !== "linear")) throw new Error(`easing \u201C${easing}\u201D \u65E0\u6548\uFF0C\u4EC5 GeckoLib \u7684 linear \u63D2\u503C\u652F\u6301 ${easings.join("\u3001")}\u3002`);
@@ -4319,7 +6454,7 @@ ${r.name} \xB7 ${r.count}/${r.maxCubes} \u76D2\uFF0C`;
           const points2 = [handles.outgoing, handles.incoming];
           if (points2.some((p) => !Array.isArray(p) || p.length !== 2 || !p.every(Number.isFinite) || p[0] < 0 || p[0] > 1)) throw new Error(`${label3} Bezier handles \u9700\u4E3A [\u65F6\u95F4\u6BD4\u4F8B,\u503C\u6BD4\u4F8B]\uFF0C\u4E24\u9879\u6709\u9650\u6570\u4E14\u65F6\u95F4\u6BD4\u4F8B\u5728 0\u20131\u3002`);
         }
-        return { time, xyz, interpolation: interpolation2, easing, existing, handles };
+        return { time, xyz: xyz2, interpolation: interpolation2, easing, existing, handles };
       });
       keys.forEach((key, i) => {
         if (!key.handles) return;
@@ -4343,12 +6478,12 @@ ${r.name} \xB7 ${r.count}/${r.maxCubes} \u76D2\uFF0C`;
     const quaternion = Format.per_animator_rotation_interpolation ? animator.quaternion_interpolation : Format.quaternion_interpolation;
     if (channel === "rotation" && quaternion && keys.some((key) => ["bezier", "catmullrom"].includes(key.interpolation))) throw new Error(`${label3} \u4F7F\u7528\u56DB\u5143\u6570\u65CB\u8F6C\uFF0C${keys.find((key) => ["bezier", "catmullrom"].includes(key.interpolation)).interpolation} \u63D2\u503C\u65E0\u6548\u3002`);
     for (const key of keys) {
-      const { time, interpolation: interpolation2, xyz, easing } = key;
+      const { time, interpolation: interpolation2, xyz: xyz2, easing } = key;
       const frame2 = key.existing ?? animator.addKeyframe({ time, channel, interpolation: interpolation2, data_points: [{}] });
       if (!frame2 || !animator[channel].includes(frame2)) throw new Error(`${label3} ${time}s \u5173\u952E\u5E27\u672A\u5199\u5165\u3002`);
       frame2.interpolation = interpolation2;
-      if (frame2.uniform && new Set(xyz).size > 1) frame2.uniform = false;
-      axes2.forEach((axis, index) => frame2.set(axis, xyz[index]));
+      if (frame2.uniform && new Set(xyz2).size > 1) frame2.uniform = false;
+      axes2.forEach((axis, index) => frame2.set(axis, xyz2[index]));
       if (gecko && (easing !== void 0 || interpolation2 !== "linear")) {
         frame2.easing = easing;
         frame2.easingArgs = void 0;
@@ -4420,36 +6555,443 @@ ${r.name} \xB7 ${r.count}/${r.maxCubes} \u76D2\uFF0C`;
       throw error;
     }
     const count = tracks.reduce((sum, track) => sum + track.keys.length, 0);
-    return { text: `\u5DF2${creating ? "\u521B\u5EFA" : "\u66F4\u65B0"}\u52A8\u753B ${target.name} ${target.uuid} \xB7 ${length3}s ${target.loop} \xB7 ${tracks.length}\u8F68 ${count}\u952E${warnings.length ? "\u3002" + warnings.slice(0, 4).join("\u3002") : ""}` };
+    const result = { text: `\u5DF2${creating ? "\u521B\u5EFA" : "\u66F4\u65B0"}\u52A8\u753B ${target.name} ${target.uuid} \xB7 ${length3}s ${target.loop} \xB7 ${tracks.length}\u8F68 ${count}\u952E${warnings.length ? "\u3002" + warnings.slice(0, 4).join("\u3002") : ""}` };
+    const mapped = gecko && Project[mappingKey];
+    const report = Format.bone_rig && rigReport(Project, target);
+    if (report?.preview || report?.advisory) result.text += `
+${report.text}`;
+    if (mapped || report?.preview) {
+      const keys = [...new Set(tracks.flatMap((t) => t.keys.map((k) => k.time)))].sort((a, b) => a - b);
+      const times = keys.length <= 3 ? keys : [keys[0], keys[Math.floor(keys.length / 2)], keys.at(-1)];
+      if (mapped) {
+        result.firstPersonPreview = { thirdPerson: true, scanAim: true, animation_id: target.uuid, times, width: 512, height: 288 };
+        result.text += `
+\u7B2C\u4E00\u3001\u7B2C\u4E09\u4EBA\u79F0\u53C2\u8003 \xB7 ${times.join("\u3001")} \u79D2\u3002\u7784\u51C6\u548C\u51FB\u53D1\u524D\u540E\u7528 bb_render \u52A0\u5BC6\u91C7\u6837\u68C0\u67E5\u51C6\u661F\u3002`;
+      } else {
+        if (times.length === 2) times.splice(1, 0, (times[0] + times[1]) / 2);
+        result.rigPreview = { rig: true, animation_id: target.uuid, times, columns: times.length, views: { iso: [0.65, 0.35, -1] } };
+      }
+    }
+    return result;
+  }
+
+  // desktop/crosshair.js
+  function drawCrosshair(ctx, x, y, width, height) {
+    const size2 = Math.min(width, height);
+    const unit2 = Math.max(1, Math.round(size2 / 330));
+    const radius2 = Math.max(7, Math.round(size2 / 40));
+    const gap = Math.max(2, unit2 * 2);
+    const cx = x + width / 2, cy = y + height / 2;
+    const weight = Math.max(2, unit2);
+    const previous = ctx.fillStyle;
+    for (const edge of [1, 0]) {
+      ctx.fillStyle = edge ? "#10141ded" : "#ffffff";
+      const w = weight + 2 * edge, h = radius2 - gap + 2 * edge;
+      for (const start of [-radius2, gap]) {
+        ctx.fillRect(cx - w / 2, cy + start - edge, w, h);
+        ctx.fillRect(cx + start - edge, cy - w / 2, h, w);
+      }
+    }
+    ctx.fillStyle = previous;
+  }
+  function aimCoverage(ctx, x, y, width, height) {
+    const half = Math.max(2, Math.round(Math.min(width, height) * 0.04));
+    const cx = x + width / 2, cy = y + height / 2;
+    const w = 2 * half + width % 2, h = 2 * half + height % 2;
+    const { data } = ctx.getImageData(Math.floor(cx) - half, Math.floor(cy) - half, w, h);
+    let count = 0, center = 0;
+    for (let i = 0; i < w * h; i++) {
+      if (!(data[4 * i + 3] >= 128)) continue;
+      count++;
+      if (Math.abs(2 * (i % w) + 1 - w) <= 1 && Math.abs(2 * Math.floor(i / w) + 1 - h) <= 1) center++;
+    }
+    return { blocked: center > 0, percent: Math.round(100 * count / (w * h)) };
+  }
+  function scanTimes(times, length3) {
+    const start = Math.max(0, times[0] - 0.05);
+    const end = Math.min(length3, times.at(-1) + 0.05);
+    const steps = Math.max(1, Math.min(16, Math.ceil((end - start) * 20 - 1e-8)));
+    const result = [];
+    for (let i = 0; i <= steps; i++) {
+      const t = start + (end - start) * i / steps;
+      if (!times.some((key) => Math.abs(key - t) < 1e-3)) result.push(t);
+    }
+    return result;
+  }
+
+  // desktop/rig-animation.js
+  function preservePose(clip) {
+    const time = Timeline.time;
+    const tracks = { ...clip.animators };
+    const restore = [];
+    for (const node of [...Group.all, ...Project.elements]) {
+      const mesh = node.mesh;
+      if (!mesh) continue;
+      for (const key of ["position", "rotation", "scale", "pre_rotation"]) {
+        const original = mesh[key];
+        const value = original?.clone();
+        const own = Object.hasOwn(mesh, key);
+        restore.push(() => {
+          if (value) original.copy(value);
+          if (!own) delete mesh[key];
+          else if (mesh[key] !== original) mesh[key] = original;
+        });
+      }
+    }
+    return () => {
+      Timeline.time = time;
+      for (const key of Object.keys(clip.animators)) if (!Object.hasOwn(tracks, key)) delete clip.animators[key];
+      Object.assign(clip.animators, tracks);
+      for (const reset of restore) reset();
+      Canvas.scene.updateMatrixWorld(true);
+    };
+  }
+  function evaluatePose(clip, time, ikTracks = []) {
+    Timeline.time = time;
+    const selected = Animation.selected;
+    try {
+      if (Project.elements.some((node) => node.ik_target)) Animation.selected = clip;
+      Animator.showDefaultPose(true);
+      Animator.stackAnimations([clip], false, {}, { effects: false });
+      for (const track of ikTracks) {
+        const { rotation } = track.group.mesh;
+        if (track.lastIK) for (const axis of axes3) {
+          const turn = 2 * Math.PI;
+          const delta = track.lastIK[axis] - rotation[axis];
+          if (Math.abs(delta) > Math.PI) rotation[axis] += turn * Math.round(delta / turn);
+        }
+        track.lastIK = rotation.clone();
+      }
+      applyConstraints();
+    } finally {
+      if (Animation.selected !== selected) Animation.selected = selected;
+    }
+  }
+  function drivenTracks(clip) {
+    const scope = constraintScope();
+    const ikBones = /* @__PURE__ */ new Set();
+    for (const node of Project.elements) {
+      if (node.type !== "null_object" || !node.ik_target || !clip.animators[node.uuid]?.position?.length) continue;
+      const chain = node.constructor.animator.getIKChain(node);
+      if (!chain || chain.bones.length < 2) throw Error(`IK\u300C${node.name}\u300D\u7F3A\u5C11\u6709\u6548\u9AA8\u94FE\uFF0C\u8BF7\u68C0\u67E5\u8D77\u70B9\u548C\u672B\u7AEF`);
+      const bones = chain.bones.slice(0, -1);
+      if (node.lock_ik_target_rotation && chain.target instanceof Group) bones.push(chain.target);
+      for (const group of bones) {
+        if (!(group instanceof Group)) throw Error(`IK\u300C${node.name}\u300D\u5BFC\u51FA\u9700\u8981\u666E\u901A\u7EC4\u9AA8\u9ABC`);
+        if (!scope.has(group)) scope.set(group, /* @__PURE__ */ new Set());
+        scope.get(group).add("rotation");
+        ikBones.add(group);
+      }
+    }
+    const tracks = [];
+    for (const [group, channels2] of scope) {
+      if (Group.all.filter((g) => g.name === group.name).length !== 1) throw Error(`\u5BFC\u51FA\u9700\u8981\u552F\u4E00\u9AA8\u540D\uFF1A${group.name}`);
+      for (const channel of channels2) tracks.push({ group, channel, ik: channel === "rotation" && ikBones.has(group), keys: {} });
+    }
+    return tracks;
+  }
+  function sampleTimes(clip) {
+    const rate = Math.max(1, Math.min(144, Number(globalThis.settings?.animation_sample_rate?.value) || clip.snapping || 30));
+    if (!Number.isFinite(clip.length) || clip.length < 0 || clip.length > 1e4) throw Error(`\u52A8\u753B\u300C${clip.name}\u300D\u65F6\u957F\u8D85\u51FA\u8303\u56F4`);
+    const times = /* @__PURE__ */ new Set([0, clip.length]);
+    for (let i = 1; i < clip.length * rate; i++) times.add(i / rate);
+    for (const track of Object.values(clip.animators)) {
+      for (const { time } of track.keyframes) if (time > 0 && time < clip.length) times.add(time);
+    }
+    return [...times].sort((a, b) => a - b);
+  }
+  var axes3 = ["x", "y", "z"];
+  function sampleTrack(track, time) {
+    const { group, channel } = track;
+    const mesh = group.mesh;
+    const rest = mesh["fix_" + channel];
+    const rotation = channel === "rotation";
+    const value = axes3.map((axis, i) => {
+      let v = mesh[channel][axis] - rest[axis];
+      if (rotation) v *= 180 / Math.PI;
+      if (i === 0 || rotation && i === 1) v = -v;
+      if (!Number.isFinite(v)) throw Error(`\u9AA8\u9ABC\u300C${group.name}\u300D${time}s \u7684 ${channel} \u65E0\u6548`);
+      return +v.toFixed(6);
+    });
+    const stamp = String(+time.toFixed(6));
+    track.keys[stamp.includes(".") ? stamp : stamp + ".0"] = value;
+  }
+  function compileRigAnimation(clip, compile) {
+    const tracks = drivenTracks(clip);
+    if (!tracks.length && !Project.elements.some((node) => node.ik_target)) return compile(clip);
+    const source = Object.create(clip, { sampleIK: { value: () => ({}) } });
+    if (!tracks.length) return compile(source);
+    const restore = preservePose(clip);
+    try {
+      const output = compile(source);
+      const ikTracks = tracks.filter((track) => track.ik);
+      for (const time of sampleTimes(clip)) {
+        evaluatePose(clip, time, ikTracks);
+        for (const track of tracks) sampleTrack(track, time);
+      }
+      for (const { group, channel, keys, ik } of tracks) {
+        const values = Object.values(keys);
+        const first = values[0];
+        const constant = values.every((v) => v.every((n, i) => n === first[i]));
+        if (!ik && constant && first.every((n) => !n) && !output.bones?.[group.name]?.[channel]) continue;
+        const bones = output.bones ??= {};
+        if (!Object.hasOwn(bones, group.name)) Object.defineProperty(bones, group.name, { value: {}, enumerable: true, writable: true, configurable: true });
+        const bone = bones[group.name];
+        if (channel === "rotation") delete bone.relative_to;
+        bone[channel] = constant ? first : keys;
+      }
+      return output;
+    } finally {
+      restore();
+    }
+  }
+  function installRigAnimation() {
+    let lastError;
+    const preview = Blockbench.on("display_animation_frame", () => {
+      try {
+        if (applyConstraints().size) Canvas.scene.updateMatrixWorld(true);
+        lastError = void 0;
+      } catch (error) {
+        if (lastError !== error.message) Blockbench.showQuickMessage(error.message);
+        lastError = error.message;
+      }
+    });
+    const codec = Codecs.bedrock?.format?.animation_codec;
+    const original = codec?.compileAnimation;
+    let active = true;
+    function compile(clip, ...args) {
+      const next = (item) => original.call(this, item, ...args);
+      if (!active || !["bedrock", "geckolib_model"].includes(globalThis.Format?.id)) return next(clip);
+      return compileRigAnimation(clip, next);
+    }
+    if (original) codec.compileAnimation = compile;
+    return () => {
+      active = false;
+      preview?.delete();
+      if (codec?.compileAnimation === compile) codec.compileAnimation = original;
+    };
+  }
+
+  // desktop/rig-overlay.js
+  var ink = "#142434";
+  var slack = "#51e5bd";
+  var taut = "#ffb644";
+  var over = "#ff6972";
+  var follow = "#ac9aff";
+  function tension(control, points2) {
+    const n = control.node;
+    if (!n.ik_target) return;
+    const chain = n.constructor.animator?.getIKChain?.(n);
+    if (!chain || chain.bones.length < 2) return;
+    const joints = chain.bones.map((b) => points2.get(b.uuid));
+    if (joints.some((p) => !p)) return;
+    const root = joints[0], tip = joints.at(-1);
+    let length3 = 0;
+    for (let i = 1; i < joints.length; i++) length3 += joints[i - 1].model.distanceTo(joints[i].model);
+    if (length3 < 1e-4) return;
+    const demand = root.model.distanceTo(control.model) / length3;
+    const stretch = Math.round(root.model.distanceTo(tip.model) / length3 * 100);
+    const gap = tip.model.distanceTo(control.model);
+    const beyond = demand > 1 + 1e-5;
+    return {
+      root,
+      tip,
+      control,
+      joints,
+      gap,
+      stretch,
+      beyond,
+      color: beyond ? over : demand >= 0.9 ? taut : slack,
+      selected: n.selected || joints.some((p) => p.node.selected) || points2.get(n.ik_pole)?.node.selected
+    };
+  }
+  function limitReached(node, rule) {
+    const rotation = rule.type === "limit_rotation";
+    const key = rotation ? "rotation" : "position";
+    const rest = node.mesh["fix_" + key];
+    if (!rest) return false;
+    return [...rule.axes].some((axis) => {
+      const i = "xyz".indexOf(axis);
+      const value = (node.mesh[key][axis] - rest[axis]) * (rotation ? 180 / Math.PI : 1);
+      return value <= (rule.min?.[i] ?? -Infinity) + 1e-5 || value >= (rule.max?.[i] ?? Infinity) - 1e-5;
+    });
+  }
+  function drawBones(preview, layer) {
+    const { clientWidth: w, clientHeight: h, offsetLeft, offsetTop } = preview.canvas;
+    if (!w || !h) return;
+    const scale2 = preview.offscreen ? 1 : window.devicePixelRatio || 1;
+    if (layer.width !== Math.round(w * scale2) || layer.height !== Math.round(h * scale2)) {
+      layer.width = Math.round(w * scale2);
+      layer.height = Math.round(h * scale2);
+      layer.style.width = w + "px";
+      layer.style.height = h + "px";
+    }
+    layer.style.left = offsetLeft + "px";
+    layer.style.top = offsetTop + "px";
+    const ctx = layer.getContext("2d");
+    ctx.setTransform(scale2, 0, 0, scale2, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    ctx.lineCap = ctx.lineJoin = "round";
+    const points2 = /* @__PURE__ */ new Map(), chains = [];
+    const inverse = Project.model_3d?.matrixWorld.clone().invert();
+    const controls2 = new Set(NullObject.all);
+    for (const n of Project.elements ?? []) if (n instanceof NullObject) controls2.add(n);
+    for (const node of [...Group.all, ...Locator.all, ...globalThis.ArmatureBone?.all ?? [], ...controls2]) {
+      if (node.visibility === false || !node.mesh) continue;
+      const model = new THREE.Vector3().setFromMatrixPosition(node.mesh.matrixWorld);
+      const p = model.clone().project(preview.camera);
+      if (!(p.z >= -1 && p.z <= 1) || !Number.isFinite(p.x + p.y)) continue;
+      if (inverse) model.applyMatrix4(inverse);
+      points2.set(node.uuid, { x: (1 + p.x) * w / 2, y: (1 - p.y) * h / 2, node, model });
+    }
+    function stroke(color2, width = 2) {
+      ctx.lineWidth = width + 2;
+      ctx.strokeStyle = "#132435ba";
+      ctx.stroke();
+      ctx.lineWidth = width;
+      ctx.strokeStyle = color2;
+      ctx.stroke();
+    }
+    function line(a, b, color2, dash = [], width) {
+      if (!a || !b) return;
+      ctx.beginPath();
+      ctx.setLineDash(dash);
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      stroke(color2, width);
+      ctx.setLineDash([]);
+    }
+    function arrow(a, b, color2, width, offset = 0) {
+      const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy);
+      if (len < 18) return;
+      const ux = dx / len, uy = dy / len;
+      const x = b.x - ux * 10 - uy * offset, y = b.y - uy * 10 + ux * offset;
+      line({ x: a.x - uy * offset, y: a.y + ux * offset }, { x, y }, color2, [5, 5], width);
+      ctx.beginPath();
+      ctx.moveTo(x - 6 * ux + 4 * uy, y - 6 * uy - 4 * ux);
+      ctx.lineTo(x, y);
+      ctx.lineTo(x - 6 * ux - 4 * uy, y - 6 * uy + 4 * ux);
+      stroke(color2, width + 0.5);
+    }
+    for (const control of controls2) {
+      const p = points2.get(control.uuid);
+      if (!p) continue;
+      if (preview.clip && control.ik_target && !preview.clip.animators[control.uuid]?.position?.length) continue;
+      const chain = tension(p, points2);
+      if (chain) {
+        chains.push(chain);
+        for (const joint of chain.joints.slice(1)) joint.color = chain.color;
+        p.color = chain.color;
+      } else line(p, points2.get(control.ik_target), taut, [5, 4]);
+      line(p, points2.get(control.ik_pole), "#e796ff", [5, 4]);
+    }
+    for (const p of points2.values()) {
+      if (!controls2.has(p.node)) line(p, points2.get(p.node.parent?.uuid), p.color ?? (p.node.selected ? "#fff08c" : "#58dcff"));
+    }
+    let label3;
+    for (const { root, tip, control, gap, stretch, beyond, selected, color: color2 } of chains) {
+      if (gap >= 5e-3) line(tip, control, beyond ? over : taut, [2, 4], 3);
+      arrow(root, control, color2, selected ? 2.5 : 1.5, stretch >= 98 ? 7 : 0);
+      ctx.beginPath();
+      ctx.arc(tip.x, tip.y, 9, 0, Math.PI * 2);
+      stroke(color2);
+      const priority = control.node.selected ? 4 : selected ? 3 : beyond ? 2 : 1;
+      if ((selected || preview.offscreen) && (!label3 || priority > label3.priority)) {
+        const miss = gap >= 5e-3 ? ` \xB7 ${beyond ? "\u8D85\u8DDD" : "\u5DEE"} ${+gap.toFixed(2)}` : "";
+        label3 = { p: control, color: color2, text: `\u4F38\u5C55 ${stretch}%${miss}`, priority };
+      }
+    }
+    const rules = Project[constraintKey];
+    if (Array.isArray(rules)) for (const rule of rules) {
+      const p = points2.get(rule?.bone);
+      if (!p || typeof rule.axes !== "string" || typeof rule.type !== "string") continue;
+      const source = points2.get(rule.source);
+      const rotation = rule.type.endsWith("rotation");
+      if (rule.source) {
+        if (!source) continue;
+        arrow(source, p, follow, 1.5);
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 7, -Math.PI * 0.8, Math.PI * 0.8);
+        stroke(follow, 1.5);
+        if (!label3 && (p.node.selected || source.node.selected)) label3 = { p, color: follow, text: `${rotation ? "\u590D\u5236\u65CB\u8F6C" : "\u4F4D\u7F6E\u8DDF\u968F"} ${rule.axes.toUpperCase()}` };
+      } else {
+        const hit = limitReached(p.node, rule), color2 = hit ? taut : "#a8bfd3";
+        ctx.beginPath();
+        for (const side of [-1, 1]) {
+          ctx.moveTo(p.x + 8 * side, p.y - 6);
+          ctx.lineTo(p.x + 12 * side, p.y - 6);
+          ctx.lineTo(p.x + 12 * side, p.y + 6);
+          ctx.lineTo(p.x + 8 * side, p.y + 6);
+        }
+        stroke(color2, hit ? 2.5 : 1.5);
+        if (!label3 && p.node.selected) label3 = { p, color: color2, text: `${rotation ? "\u65CB\u8F6C" : "\u4F4D\u79FB"}\u9650\u4F4D ${rule.axes.toUpperCase()}${hit ? " \xB7 \u5230\u9650" : ""}` };
+      }
+    }
+    ctx.lineWidth = 2;
+    for (const { node, x, y, color: color2 } of points2.values()) {
+      ctx.beginPath();
+      if (controls2.has(node)) ctx.rect(x - 5, y - 5, 10, 10);
+      else ctx.arc(x, y, node.selected ? 5 : 3.5, 0, Math.PI * 2);
+      ctx.strokeStyle = ink;
+      ctx.fillStyle = node.selected ? "#fff08c" : color2 ?? (controls2.has(node) ? "#ffc658" : "#92edff");
+      ctx.fill();
+      ctx.stroke();
+    }
+    if (label3 && w > 60 && h > 30) {
+      const { p, color: color2, text } = label3;
+      ctx.font = "600 12px sans-serif";
+      ctx.textBaseline = "middle";
+      const width = Math.min(w - 8, Math.ceil(ctx.measureText(text).width) + 18);
+      const x = Math.max(4, Math.min(w - width - 4, p.x + 12));
+      const y = Math.max(4, Math.min(h - 26, p.y < 36 ? p.y + 12 : p.y - 34));
+      ctx.fillStyle = "#101d2bf0";
+      ctx.fillRect(x, y, width, 22);
+      ctx.fillStyle = color2;
+      ctx.fillRect(x, y, 3, 22);
+      ctx.fillText(text, x + 10, y + 11, width - 16);
+    }
   }
 
   // desktop/render.js
   var renderSchema = {
     type: "object",
     properties: {
+      fps: { type: "integer", minimum: 3, maximum: 24, description: "GIF \u5E27\u7387\uFF0C\u9ED8\u8BA4 20\u3002\u4F20 .gif \u8DEF\u5F84\u548C animation_id\uFF0C\u5355\u89C6\u89D2\uFF1Btimes \u53EF\u586B [\u8D77\u79D2,\u6B62\u79D2]\u3002" },
       animation_id: { type: "string", minLength: 1, description: "\u52A8\u753B\u540D\u79F0\u6216 UUID\u3002" },
       times: { type: "array", items: { type: "number", minimum: 0 }, minItems: 1, maxItems: 64, description: "\u91C7\u6837\u65F6\u95F4\uFF08\u79D2\uFF09\uFF0C1\u201364 \u9879\uFF0C\u7701\u7565\u65F6\u7528\u5F53\u524D\u65F6\u95F4\u8F74\u4F4D\u7F6E\u6216\u52A8\u753B 0 \u79D2\u3002" },
-      width: { type: "integer", minimum: 128, maximum: 1024, default: 384, description: "\u5355\u5E27\u5BBD\u5EA6\uFF08\u50CF\u7D20\uFF09\uFF0C128\u20131024\u3002" },
-      height: { type: "integer", minimum: 128, maximum: 1024, default: 384, description: "\u5355\u5E27\u9AD8\u5EA6\uFF08\u50CF\u7D20\uFF09\uFF0C128\u20131024\u3002" },
+      width: { type: "integer", minimum: 128, maximum: 1024, description: "\u5355\u5E27\u5BBD\u5EA6\uFF08\u50CF\u7D20\uFF09\uFF0C128\u20131024\u3002\u9ED8\u8BA4 384\uFF0C\u7B2C\u4E00\u4EBA\u79F0 640\u3002" },
+      height: { type: "integer", minimum: 128, maximum: 1024, description: "\u5355\u5E27\u9AD8\u5EA6\uFF08\u50CF\u7D20\uFF09\uFF0C128\u20131024\u3002\u9ED8\u8BA4 384\uFF0C\u7B2C\u4E00\u4EBA\u79F0 360\u3002" },
       columns: { type: "integer", minimum: 1, maximum: 8, default: 3, description: "\u62FC\u56FE\u5217\u6570\uFF0C1\u20138\u3002" },
+      firstPerson: { type: "boolean", description: "\u6620\u5C04\u81C2\u7684\u56FA\u5B9A\u900F\u89C6\u4E0E\u51C6\u661F\u906E\u6321\u91C7\u6837\uFF0C\u4E0E views \u4E92\u65A5\u3002" },
+      thirdPerson: { type: "boolean", description: "\u540C\u4E00\u8F68\u9053\u6620\u5C04\u81F3\u7AD9\u59FF\u73A9\u5BB6\uFF0C\u652F\u6301 views\uFF1B\u4E5F\u53EF\u540C\u65F6\u5F00 firstPerson \u4F5C\u4E24\u6392\u5BF9\u7167\u3002" },
       views: { type: "object", minProperties: 1, maxProperties: 4, description: "1\u20134 \u4E2A\u76F8\u673A\u65B9\u5411\u3002\u952E\u4EE5\u82F1\u6587\u5B57\u6BCD\u5F00\u5934\uFF0C\u540E\u7EED\u7528\u82F1\u6587\u5B57\u6BCD\u3001\u6570\u5B57\u3001_ \u6216 -\u3002\u503C\u4E3A\u4ECE\u6A21\u578B\u4E2D\u5FC3\u6307\u5411\u76F8\u673A\u7684\u975E\u96F6 [x,y,z]\u3002", additionalProperties: { type: "array", items: { type: "number" }, minItems: 3, maxItems: 3 } },
-      background: { type: "string", description: "\u62FC\u56FE\u80CC\u666F\u989C\u8272\uFF0C\u5982 #20242a\u3002\u7701\u7565\u65F6\u81EA\u52A8\u9009\u62E9\u3002" }
+      background: { type: "string", description: "\u62FC\u56FE\u80CC\u666F\u989C\u8272\uFF0C\u5982 #20242a\u3002\u7701\u7565\u65F6\u81EA\u52A8\u9009\u62E9\u3002" },
+      rig: { type: "boolean", description: "\u663E\u793A\u9AA8\u9ABC\u3001IK \u7275\u5F15\u65B9\u5411\u548C\u4F38\u5C55\u72B6\u6001\u53E0\u5C42\u3002\u4E0E firstPerson:true\u3001thirdPerson:true \u4E92\u65A5\uFF0C\u9700\u5355\u72EC\u53D6\u666E\u901A\u9AA8\u67B6\u5E27\u3002" }
     },
     required: []
   };
-  var renderHelp = `\u8FD4\u56DE\u5F53\u524D\u5DE5\u7A0B\u7684 PNG \u62FC\u56FE\u3002\u6BCF\u5E27\u5BBD\u9AD8 128\u20131024 \u50CF\u7D20\uFF0Ctimes \u4E3A 1\u201364 \u4E2A\u975E\u8D1F\u79D2\u6570\uFF0Cviews \u4E3A 1\u20134 \u4E2A\u975E\u96F6\u65B9\u5411 [x,y,z]\u3002\u6BCF\u4E2A\u89C6\u89D2\u72EC\u7ACB\u53D6\u666F\uFF0C\u540C\u4E00\u89C6\u89D2\u5171\u7528\u5404\u5E27\u8303\u56F4\u3002
+  var renderHelp = `\u8FD4\u56DE\u5F53\u524D\u5DE5\u7A0B\u7684 PNG \u62FC\u56FE\u3002\u6BCF\u5E27\u5BBD\u9AD8 128\u20131024 \u50CF\u7D20\uFF0Ctimes \u4E3A 1\u201364 \u4E2A\u975E\u8D1F\u79D2\u6570\uFF0Cviews \u4E3A 1\u20134 \u4E2A\u975E\u96F6\u65B9\u5411 [x,y,z]\u3002\u6BCF\u4E2A\u89C6\u89D2\u72EC\u7ACB\u53D6\u666F\uFF0C\u540C\u4E00\u89C6\u89D2\u5171\u7528\u5404\u5E27\u8303\u56F4\u3002\u8BBE\u7F6E rig:true \u53EF\u67E5\u770B\u9AA8\u9ABC\u548C IK \u4F38\u5C55\u53E0\u5C42\u3002
 \u793A\u4F8B\uFF1A{"animation_id":"animation.idle","times":[0,0.4,0.8],"columns":3,"views":{"front":[0,0,-1],"side":[1,0,0]}}
-\u4EC5\u4F20 animation_id \u4ECE 0 \u79D2\u91C7\u6837\u3002\u7701\u7565 animation_id \u548C times \u65F6\u622A\u5F53\u524D\u753B\u9762\u3002`;
+\u4EC5\u4F20 animation_id \u4ECE 0 \u79D2\u91C7\u6837\u3002\u7701\u7565 animation_id \u548C times \u65F6\u622A\u5F53\u524D\u753B\u9762\u3002
+\u5F55\u5236\uFF1A{"animation_id":"animation.idle","path":"idle.gif","fps":20}\u30023\u201324 fps\uFF0C\u9ED8\u8BA4 20\uFF1B\u5355\u89C6\u89D2\uFF0C\u4E0D\u4F20 columns\u3002\u9ED8\u8BA4\u6574\u6BB5\uFF0Ctimes:[\u8D77\u79D2,\u6B62\u79D2] \u5DE6\u95ED\u53F3\u5F00\u3002\u8D85\u8FC7 240 \u5E27\u6216 6400 \u4E07\u603B\u50CF\u7D20\u5206\u6BB5\u5F55\u5236\u3002
+rig:true \u4E0E firstPerson:true\u3001thirdPerson:true \u4E92\u65A5\u3002\u67E5\u9AA8\u67B6\u8BF7\u4FDD\u7559\u76F8\u540C animation_id\u3001times\uFF0C\u53BB\u6389\u4E24\u4E2A\u6620\u5C04\u6807\u8BB0\u540E\u5355\u72EC\u8C03\u7528 bb_render(rig:true)\u3002
+GeckoLib \u6620\u5C04\u81C2\u5148\u67E5 bb_catalog(name="first_person") \u6216 bb_catalog(name="third_person")\u3002firstPerson:true \u56FA\u5B9A\u955C\u5934\u5E76\u68C0\u67E5\u51C6\u661F\uFF1BthirdPerson:true \u7528\u7AD9\u59FF\u73A9\u5BB6\u5E76\u652F\u6301 views\uFF1B\u540C\u65F6\u4F20\u4E24\u4E2A true \u53EF\u540C\u523B\u5BF9\u7167\u4E24\u89C6\u89D2\uFF0C\u4E0D\u80FD\u4F20 views\u3002\u7528 third_person \u7684 show \u5BF9\u7167\u5F53\u524D\u7AD9\u59FF\u77E9\u9635\uFF0Ccode \u53D6\u73A9\u5BB6\u5C42\u63A5\u5165\u4EE3\u7801\u3002`;
   var DEFAULT_VIEWS = { front: [0, 0, -1] };
   var DEFAULT_SIZE = 384;
   var MAX_PIXELS = 16777216;
   function validate(args) {
-    const options = args ?? {};
-    const width = options.width ?? DEFAULT_SIZE;
-    const height = options.height ?? DEFAULT_SIZE;
-    const requestedColumns = options.columns ?? 3;
-    const views = options.views ?? DEFAULT_VIEWS;
-    const times = options.times ?? [options.animation_id !== void 0 ? 0 : Timeline.time];
+    const options2 = args ?? {};
+    if (options2.firstPerson !== void 0 && typeof options2.firstPerson !== "boolean") throw Error("firstPerson \u9700\u4E3A\u5E03\u5C14\u503C");
+    if (options2.thirdPerson !== void 0 && typeof options2.thirdPerson !== "boolean") throw Error("thirdPerson \u9700\u4E3A\u5E03\u5C14\u503C");
+    if (options2.rig !== void 0 && typeof options2.rig !== "boolean") throw Error("rig \u9700\u4E3A\u5E03\u5C14\u503C");
+    if (options2.rig && (options2.firstPerson || options2.thirdPerson)) throw Error("rig:true \u4E0E\u6620\u5C04\u89C6\u89D2\u4E92\u65A5\u3002\u67E5\u9AA8\u67B6\u8BF7\u4FDD\u7559\u76F8\u540C animation_id\u3001times\uFF0C\u4E0D\u4F20 firstPerson\u3001thirdPerson\uFF0C\u5355\u72EC\u8C03\u7528 bb_render(rig:true)\u3002");
+    if (options2.firstPerson && (options2.views !== void 0 || options2.fitHeight)) throw Error("firstPerson \u4E0E views\u3001fitHeight \u4E92\u65A5");
+    const width = options2.width ?? (options2.firstPerson ? 640 : DEFAULT_SIZE);
+    const height = options2.height ?? (options2.firstPerson ? 360 : DEFAULT_SIZE);
+    const views = options2.views ?? (options2.thirdPerson ? { player: thirdView } : DEFAULT_VIEWS);
+    const times = options2.times ?? [options2.animation_id !== void 0 ? 0 : Timeline.time];
+    const paired = options2.firstPerson && options2.thirdPerson;
+    const requestedColumns = options2.columns ?? (paired ? Math.min(times.length, 3) : 3);
     if (!Number.isInteger(width) || width < 128 || width > 1024 || !Number.isInteger(height) || height < 128 || height > 1024) {
       throw new Error(`width=${width}\u3001height=${height}\uFF0C\u5E27\u5BBD\u9AD8\u9700\u4E3A 128\u20131024 \u50CF\u7D20\u6574\u6570\u3002`);
     }
@@ -4465,13 +7007,20 @@ ${r.name} \xB7 ${r.count}/${r.maxCubes} \u76D2\uFF0C`;
       if (!Array.isArray(direction) || direction.length !== 3 || !direction.every(Number.isFinite)) throw new Error(`views.${name} \u9700\u4E3A 3 \u4E2A\u6709\u9650\u6570 [x,y,z]\u3002`);
       if (Math.hypot(...direction) === 0) throw new Error(`views.${name} \u65B9\u5411\u4E0D\u80FD\u4E3A [0,0,0]\u3002`);
     }
-    const cells = times.length * entries.length;
-    const columns = Math.min(cells, requestedColumns);
-    const rows = Math.ceil(cells / columns);
+    if (/\.gif$/i.test(options2.path)) {
+      if (!options2.animation_id || paired || entries.length !== 1 || options2.columns !== void 0) throw Error("GIF \u9700 animation_id \u548C\u5355\u4E00\u89C6\u89D2\uFF0C\u4E0D\u4F20 columns\u3002");
+      const fps = options2.fps ?? 20;
+      if (!Number.isInteger(fps) || fps < 3 || fps > 24) throw Error("GIF fps \u9700\u4E3A 3\u201324 \u7684\u6574\u6570");
+      return { width, height, columns: 1, rows: 1, views: entries, times, background: options2.background, rig: options2.rig, fps };
+    }
+    if (options2.fps !== void 0) throw Error("fps \u4EC5\u7528\u4E8E .gif \u8DEF\u5F84");
+    const cells = times.length * (entries.length + (paired ? 1 : 0));
+    const columns = Math.min(paired ? times.length : cells, requestedColumns);
+    const rows = paired ? 2 * Math.ceil(times.length / columns) : Math.ceil(cells / columns);
     const sheetHeight = (height + 24) * rows;
     if (sheetHeight > 16384) throw new Error(`\u62FC\u56FE\u9AD8\u5EA6 ${sheetHeight} \u8D85\u8FC7 16384 \u50CF\u7D20\uFF0C\u589E\u5927 columns \u6216\u51CF\u5C11\u91C7\u6837\u5E27\u6570\u3002`);
     if (width * columns * sheetHeight > MAX_PIXELS) throw new Error(`\u62FC\u56FE ${columns * width}\xD7${sheetHeight} \u8D85\u8FC7 ${MAX_PIXELS} \u50CF\u7D20\uFF0C\u51CF\u5C0F width\u3001height \u6216\u5206\u6279\u4F20 times\u3002`);
-    return { width, height, columns, rows, views: entries, times, background: options.background };
+    return { width, height, columns, rows, views: entries, times, background: options2.background, rig: options2.rig === true };
   }
   function lightPixels(context, width, height) {
     const { data } = context.getImageData(0, 0, width, height);
@@ -4490,7 +7039,12 @@ ${r.name} \xB7 ${r.count}/${r.maxCubes} \u76D2\uFF0C`;
     if (typeof THREE === "undefined" || typeof THREE.WebGLRenderer !== "function" || typeof Canvas === "undefined" || !Canvas.scene || !Canvas.withoutGizmos) {
       throw new Error("\u5F53\u524D Blockbench \u6784\u5EFA\u7F3A\u5C11\u79BB\u5C4F\u6E32\u67D3\u6240\u9700\u7684 WebGLRenderer \u6216 Canvas API\u3002");
     }
-    const options = validate(args);
+    const options2 = validate(args);
+    const { fps } = options2;
+    const module = fps && await Promise.resolve().then(() => __toESM(require_gifenc(), 1));
+    const codec = module?.GIFEncoder ? module : module?.default;
+    const gif = fps && codec.GIFEncoder();
+    let backdrop = options2.background;
     let clip = args.times ? Animation.selected : null;
     if (args.animation_id !== void 0) {
       const id = args.animation_id;
@@ -4504,70 +7058,98 @@ ${r.name} \xB7 ${r.count}/${r.maxCubes} \u76D2\uFF0C`;
       }
     }
     if (!clip && args.times) throw new Error("\u5F53\u524D\u6CA1\u6709\u9009\u4E2D\u52A8\u753B\uFF0C\u91C7\u6837 times \u9700\u6307\u5B9A animation_id\u3002");
-    if (clip?.length > 0 && options.times.some((time) => time > clip.length)) {
-      const time = options.times.find((value) => value > clip.length);
+    if (clip?.length > 0 && options2.times.some((time) => time > clip.length)) {
+      const time = options2.times.find((value) => value > clip.length);
       throw new Error(`times \u4E2D\u7684 ${time}s \u8D85\u51FA\u52A8\u753B\u201C${clip.name}\u201D\u8303\u56F4 0\u2013${clip.length}s\u3002`);
     }
-    const originalTime = Timeline.time;
-    const pose = [];
-    const tracks = clip && { ...clip.animators };
-    if (clip) {
-      for (const node of [...Group.all, ...Project.elements]) {
-        const mesh = node.mesh;
-        if (!mesh) continue;
-        for (const key of ["position", "rotation", "scale", "pre_rotation"]) {
-          const original = mesh[key];
-          const value = original?.clone();
-          const own = Object.hasOwn(mesh, key);
-          pose.push(() => {
-            if (value) original.copy(value);
-            if (!own) delete mesh[key];
-            else if (mesh[key] !== original) mesh[key] = original;
-          });
-        }
-      }
+    if (gif) {
+      const [start, end] = args.times ?? [0, clip.length];
+      if (args.times && args.times.length !== 2 || !Number.isFinite(end) || end <= start || end > clip.length) throw Error("GIF \u9700\u6B63\u65F6\u957F\u52A8\u753B\u6216\u8303\u56F4\u5185 times:[\u8D77\u79D2,\u6B62\u79D2]");
+      const count = Math.max(1, Math.ceil((end - start) * fps - 1e-8));
+      if (count > 240 || count * options2.width * options2.height > 64e6) throw Error("GIF \u8D85\u8FC7 240 \u5E27\u6216 6400 \u4E07\u603B\u50CF\u7D20\uFF0C\u8BF7\u7528 times \u5206\u6BB5\u6216\u964D\u4F4E\u5C3A\u5BF8\u3002");
+      options2.times = Array.from({ length: count }, (_, i) => start + i / fps);
     }
+    const restorePose = clip && preservePose(clip);
     const originalBackground = Canvas.scene.background;
     const sheet = document.createElement("canvas");
     const context = sheet.getContext("2d");
     const labels = [];
+    const coverage = [];
+    const gaps = [];
+    const matrices = [];
+    let aimScan = "";
     let failure;
+    let first, third;
     const renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true, preserveDrawingBuffer: true });
     try {
-      Canvas.scene.background = null;
+      if (args.firstPerson) first = createMappedScene(Project, false, args.firstAdjust);
+      if (args.thirdPerson) third = createMappedScene(Project, true, args.thirdAdjust);
+      if (!first && !third) Canvas.scene.background = null;
       const seek = (time) => {
         if (clip) {
-          Timeline.time = time;
-          Animator.showDefaultPose(true);
-          Animator.stackAnimations([clip], false, {}, { effects: false });
+          evaluatePose(clip, time);
           Animator.displayMeshDeformation();
         }
         Canvas.scene.updateMatrixWorld(true);
       };
-      const views = options.views.map(([name, direction]) => {
+      const views = first && !third ? [] : options2.views.map(([name, direction]) => {
         const camera = new THREE.OrthographicCamera();
         camera.position.fromArray(direction).normalize();
         if (!direction[0] && !direction[2]) camera.up.set(0, 0, -1);
         camera.lookAt(0, 0, 0);
         camera.updateMatrixWorld(true);
-        return { name, camera, bounds: new THREE.Box3() };
+        return { name: third ? args.views ? `\u7B2C\u4E09\u4EBA\u79F0 \xB7 ${name}` : "\u7B2C\u4E09\u4EBA\u79F0" : name, camera, bounds: new THREE.Box3(), frame: third };
       });
       const transform2 = new THREE.Matrix4();
       const box = new THREE.Box3();
-      for (const time of options.times) {
+      if (views.length) for (const time of options2.times) {
         seek(time);
-        for (const { mesh } of Project.elements ?? Cube.all) {
-          if (!mesh?.geometry || mesh.visible === false) continue;
+        const include = (mesh) => {
+          if (!mesh?.geometry || mesh.visible === false) return;
           mesh.geometry.computeBoundingBox();
           for (const { camera, bounds } of views) {
             transform2.multiplyMatrices(camera.matrixWorldInverse, mesh.matrixWorld);
             bounds.union(box.copy(mesh.geometry.boundingBox).applyMatrix4(transform2));
           }
+        };
+        const includePoint = (mesh) => {
+          if (!options2.rig || !mesh) return;
+          for (const { camera, bounds } of views) {
+            const point2 = new THREE.Vector3().setFromMatrixPosition(mesh.matrixWorld).applyMatrix4(camera.matrixWorldInverse);
+            bounds.expandByPoint(point2);
+          }
+        };
+        if (third) {
+          const gap = third.sync();
+          if (args.matrices) matrices.push({ time: clip ? time : "\u5F53\u524D", ...third.reference(gap) });
+          if (gap !== void 0) gaps.push(`${Number(time.toFixed(3))}s ${gap.toFixed(2)}`);
+          third.scene.updateMatrixWorld(true);
+          third.scene.traverseVisible(include);
+        } else for (const node of Project.elements ?? Cube.all) {
+          if (!node.constructor.behavior?.hide_in_screenshot && node.type !== "null_object") include(node.mesh);
+        }
+        if (options2.rig && !third) {
+          const controls2 = new Set(NullObject.all);
+          for (const node of Project.elements ?? []) if (node instanceof NullObject) controls2.add(node);
+          const nodes = [...Group.all, ...Locator.all, ...controls2];
+          const byId = new Map(nodes.map((node) => [node.uuid, node]));
+          const resolve3 = (ref) => typeof ref === "string" ? byId.get(ref) : ref;
+          for (const control of controls2) {
+            includePoint(control.mesh);
+            let chain;
+            try {
+              chain = control.constructor.animator?.getIKChain(control);
+            } catch {
+            }
+            for (const joint of chain?.bones ?? []) includePoint(joint.mesh);
+            for (const ref of [control.ik_target, control.ik_pole]) includePoint(resolve3(ref)?.mesh);
+          }
         }
       }
-      if (views[0].bounds.isEmpty()) throw new Error("\u5F53\u524D\u5DE5\u7A0B\u6CA1\u6709\u53EF\u6E32\u67D3\u7684\u51E0\u4F55\u4F53\u3002");
-      const { width, columns } = options;
-      let height = options.height;
+      if (views[0]?.bounds.isEmpty()) throw new Error("\u5F53\u524D\u5DE5\u7A0B\u6CA1\u6709\u53EF\u6E32\u67D3\u7684\u51E0\u4F55\u4F53\u3002");
+      if (first) views.unshift({ name: `\u7B2C\u4E00\u4EBA\u79F0 \xB7 ${first.camera.fov}\xB0`, camera: first.camera, frame: first });
+      const { width, columns } = options2;
+      let height = options2.height;
       if (args.fitHeight) {
         const heights = views.map(({ bounds }) => {
           const size2 = bounds.getSize(new THREE.Vector3());
@@ -4576,25 +7158,53 @@ ${r.name} \xB7 ${r.count}/${r.maxCubes} \u76D2\uFF0C`;
         height = Math.min(height, Math.max(128, ...heights));
       }
       sheet.width = columns * width;
-      sheet.height = options.rows * (height + 24);
-      renderer.setSize(width, height, false);
-      for (const { name, camera, bounds } of views) {
-        const center = bounds.getCenter(new THREE.Vector3());
-        const size2 = bounds.getSize(new THREE.Vector3());
-        const scale2 = Math.max(size2.x / width, size2.y / height, 1e-8) / 0.92;
-        camera.left = center.x - width * scale2 / 2;
-        camera.right = center.x + width * scale2 / 2;
-        camera.top = center.y + height * scale2 / 2;
-        camera.bottom = center.y - height * scale2 / 2;
-        camera.translateZ(bounds.max.z + 1);
-        camera.near = 0.01;
-        camera.far = size2.z + 2;
-        camera.updateProjectionMatrix();
-        for (const time of options.times) {
+      sheet.height = gif ? height : options2.rows * (height + 24);
+      for (const { name, camera, bounds, frame: frame2 } of views) {
+        const eyes = !!first && frame2 === first;
+        const frameWidth = eyes ? Math.round(Math.min(width, height * camera.aspect)) : width;
+        const frameHeight = eyes ? Math.round(Math.min(height, width / camera.aspect)) : height;
+        renderer.setSize(frameWidth, frameHeight, false);
+        if (eyes && args.scanAim === true && clip?.length > 0) {
+          const extra = scanTimes(options2.times, clip.length);
+          const sample = document.createElement("canvas");
+          sample.width = frameWidth;
+          sample.height = frameHeight;
+          const ctx = sample.getContext("2d", { willReadFrequently: true });
+          ctx.globalCompositeOperation = "copy";
+          const hits = [];
+          for (const time of extra) {
+            seek(time);
+            frame2.sync();
+            renderer.render(frame2.scene, camera);
+            ctx.drawImage(renderer.domElement, 0, 0);
+            const aim = aimCoverage(ctx, 0, 0, frameWidth, frameHeight);
+            if (aim.blocked) hits.push(`${Number(time.toFixed(3))}s ${aim.percent}%`);
+          }
+          if (extra.length) aimScan = `\u989D\u5916\u62BD\u67E5 ${extra.length} \u5E27\uFF1A${hits.length ? "\u538B\u51C6\u661F " + hits.join("\uFF1B") : "\u672A\u547D\u4E2D\u4E2D\u5FC3"}`;
+        }
+        if (!eyes) {
+          const center = bounds.getCenter(new THREE.Vector3());
+          const size2 = bounds.getSize(new THREE.Vector3());
+          const scale2 = Math.max(size2.x / width, size2.y / height, 1e-8) / 0.92;
+          camera.left = center.x - width * scale2 / 2;
+          camera.right = center.x + width * scale2 / 2;
+          camera.top = center.y + height * scale2 / 2;
+          camera.bottom = center.y - height * scale2 / 2;
+          camera.translateZ(bounds.max.z + 1);
+          camera.near = 0.01;
+          camera.far = size2.z + 2;
+          camera.updateProjectionMatrix();
+        }
+        for (const time of options2.times) {
           seek(time);
+          const stamp = `${Number(time.toFixed(3))}s`;
           let renderError;
           let rendered = false;
-          Canvas.withoutGizmos(() => {
+          if (frame2) {
+            frame2.sync();
+            renderer.render(frame2.scene, camera);
+            rendered = true;
+          } else Canvas.withoutGizmos(() => {
             try {
               renderer.render(Canvas.scene, camera);
               rendered = true;
@@ -4604,45 +7214,703 @@ ${r.name} \xB7 ${r.count}/${r.maxCubes} \u76D2\uFF0C`;
           });
           if (renderError) throw renderError;
           if (!rendered || renderer.getContext().isContextLost()) throw new Error("Blockbench \u79BB\u5C4F\u6E32\u67D3\u5668\u5931\u8D25\u6216 WebGL \u4E0A\u4E0B\u6587\u4E22\u5931\u3002");
-          const x = labels.length % columns * width;
-          const y = Math.floor(labels.length / columns) * (height + 24);
-          context.drawImage(renderer.domElement, x, y + 24, width, height);
-          labels.push({ x, y, text: clip ? `${name} \xB7 ${Number(time.toFixed(3))}s` : name });
+          const cell = labels.length + (first && !eyes ? options2.rows / 2 * columns - options2.times.length : 0);
+          const x = cell % columns * width;
+          const y = gif ? -24 : Math.floor(cell / columns) * (height + 24);
+          const left = x + Math.floor((width - frameWidth) / 2), top = y + 24 + Math.floor((height - frameHeight) / 2);
+          context.drawImage(renderer.domElement, left, top, frameWidth, frameHeight);
+          if (options2.rig && !frame2) {
+            const overlay = document.createElement("canvas");
+            drawBones({ camera, clip, offscreen: true, canvas: { clientWidth: frameWidth, clientHeight: frameHeight, offsetLeft: 0, offsetTop: 0 } }, overlay);
+            context.drawImage(overlay, left, top, frameWidth, frameHeight);
+          }
+          let text = clip ? `${name} \xB7 ${stamp}` : name;
+          if (eyes) {
+            const { blocked, percent } = aimCoverage(context, left, top, frameWidth, frameHeight);
+            coverage.push(`${stamp} ${blocked ? "\u538B\u51C6\u661F" : "\u4E2D\u5FC3\u7A7A"} ${percent}%`);
+            if (blocked) text = `\u538B\u51C6\u661F \xB7 ${clip ? stamp : "\u5F53\u524D"} \xB7 ${percent}%`;
+            drawCrosshair(context, left, top, frameWidth, frameHeight);
+          }
+          if (gif) {
+            backdrop ??= lightPixels(context, width, height) ? "#151b24" : "#e6ecf2";
+            context.globalCompositeOperation = "destination-over";
+            context.fillStyle = backdrop;
+            context.fillRect(0, 0, width, height);
+            context.globalCompositeOperation = "source-over";
+            const { data } = context.getImageData(0, 0, width, height);
+            const palette = codec.quantize(data, 256, { format: "rgb565" });
+            const tick = (i) => Math.round(i * 100 / fps);
+            const delay = 10 * (tick(cell + 1) - tick(cell));
+            gif.writeFrame(codec.applyPalette(data, palette, "rgb565"), width, height, { palette, delay, repeat: 0 });
+            context.clearRect(0, 0, width, height);
+          }
+          labels.push({ x, y, text });
         }
       }
+      options2.viewCount = views.length;
     } catch (error) {
       failure = error;
     } finally {
       Canvas.scene.background = originalBackground;
       try {
         if (clip) {
-          Timeline.time = originalTime;
-          for (const key of Object.keys(clip.animators)) if (!Object.hasOwn(tracks, key)) delete clip.animators[key];
-          Object.assign(clip.animators, tracks);
-          for (const restore of pose) restore();
-          Canvas.scene.updateMatrixWorld(true);
+          restorePose();
           Animator.displayMeshDeformation();
         }
         Canvas.scene.updateMatrixWorld(true);
       } catch (restoreError) {
         failure ??= new Error(`\u6062\u590D Blockbench \u65F6\u95F4\u8F74\u72B6\u6001\u5931\u8D25\uFF1A${restoreError.message}`);
       }
+      first?.dispose();
+      third?.dispose();
       renderer.dispose();
       renderer.forceContextLoss?.();
     }
     if (failure) throw failure;
+    if (gif) {
+      gif.finish();
+      const bytes = gif.bytesView();
+      let binary = "";
+      for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCharCode(...bytes.subarray(i, i + 32768));
+      return { text: `GIF \xB7 ${fps} fps \xB7 ${labels.length} \u5E27 \xB7 ${sheet.width}\xD7${sheet.height} \xB7 ${clip.name}`, mimeType: "image/gif", image: btoa(binary) };
+    }
     context.globalCompositeOperation = "destination-over";
-    context.fillStyle = options.background ?? (lightPixels(context, sheet.width, sheet.height) ? "#151b24" : "#e6ecf2");
+    context.fillStyle = options2.background ?? (lightPixels(context, sheet.width, sheet.height) ? "#151b24" : "#e6ecf2");
     context.fillRect(0, 0, sheet.width, sheet.height);
     context.globalCompositeOperation = "source-over";
     context.fillStyle = lightPixels(context, 1, 1) ? "#151b24" : "#fff";
     context.font = "14px sans-serif";
-    for (const { text, x, y } of labels) context.fillText(text, x + 8, y + 17);
+    for (const { text, x, y } of labels) context.fillText(text, x + 8, y + 17, options2.width - 16);
     const png = sheet.toDataURL("image/png");
     if (!png.startsWith("data:image/png;base64,")) throw new Error("\u753B\u5E03\u672A\u8FD4\u56DE PNG base64 \u6570\u636E\u3002");
+    const diagnostics = [
+      options2.rig && !first && !third && rigReport(Project, clip).text,
+      coverage.length && `\u51C6\u661F\u68C0\u67E5\uFF08\u77ED\u8FB9 8% \u65B9\u533A\u8986\u76D6\u7387\uFF09\uFF1A${coverage.join("\uFF1B")}`,
+      aimScan,
+      gaps.length && `\u7B2C\u4E09\u4EBA\u79F0\u8F85\u52A9\u638C\u5230\u76EE\u6807\u8DDD\u79BB\uFF08\u6A21\u578B\u5355\u4F4D\uFF0C\u677E\u624B\u65F6\u53EF\u5FFD\u7565\uFF09\uFF1A${gaps.join("\uFF1B")}`,
+      first && args.firstAdjust !== void 0 && `\u7B2C\u4E00\u4EBA\u79F0\u53EA\u8BFB\u8BD5\u6446\uFF0C\u672A\u5199\u5165\u5DE5\u7A0B\uFF1A${JSON.stringify(args.firstAdjust)}`,
+      third && args.thirdAdjust !== void 0 && `\u7B2C\u4E09\u4EBA\u79F0\u53EA\u8BFB\u8BD5\u6446\uFF0C\u672A\u5199\u5165\u5DE5\u7A0B\uFF1A${JSON.stringify(args.thirdAdjust)}`,
+      matrices.length && `\u7B2C\u4E09\u4EBA\u79F0\u77E9\u9635\uFF1A${JSON.stringify(matrices)}`
+    ].filter(Boolean).join("\n");
     return {
-      text: `\u5DF2\u6E32\u67D3 ${options.times.length} \u4E2A\u65F6\u95F4\u70B9 \xD7 ${options.views.length} \u4E2A\u79BB\u5C4F\u89C6\u89D2\uFF0C\u5171 ${labels.length} \u5E27\uFF0C\u65F6\u95F4\u8F74\u548C\u7528\u6237\u89C6\u53E3\u5DF2\u6062\u590D\u3002`,
+      text: `${first ? `\u7B2C\u4E00\u4EBA\u79F0 \xB7 \u5782\u76F4 ${first.camera.fov}\xB0 \xB7 \u5BBD\u9AD8\u6BD4 ${first.camera.aspect} \xB7 ` : ""}${third ? "\u7B2C\u4E09\u4EBA\u79F0 \xB7 \u7AD9\u59FF \xB7 " : ""}\u5DF2\u6E32\u67D3 ${options2.times.length} \u4E2A\u65F6\u95F4\u70B9 \xD7 ${options2.viewCount} \u4E2A\u79BB\u5C4F\u89C6\u89D2\uFF0C\u5171 ${labels.length} \u5E27\uFF0C\u65F6\u95F4\u8F74\u548C\u7528\u6237\u89C6\u53E3\u5DF2\u6062\u590D\u3002${diagnostics ? "\n" + diagnostics : ""}`,
+      diagnostics,
       image: png.slice("data:image/png;base64,".length)
+    };
+  }
+
+  // desktop/first-person-view.js
+  function orbit(layer) {
+    const view = new THREE.Spherical().setFromVector3(new THREE.Vector3(...thirdView));
+    view.radius = 128;
+    let span = 44;
+    layer.style.cursor = "grab";
+    layer.onpointerdown = (event) => {
+      if (event.button !== 0) return;
+      layer.setPointerCapture(event.pointerId);
+      layer.style.cursor = "grabbing";
+    };
+    layer.onpointermove = (event) => {
+      if (!layer.hasPointerCapture(event.pointerId)) return;
+      view.theta -= event.movementX * 0.01;
+      view.phi = Math.max(0.01, Math.min(Math.PI - 0.01, view.phi - event.movementY * 0.01));
+    };
+    layer.onlostpointercapture = () => {
+      layer.style.cursor = "grab";
+    };
+    layer.onwheel = (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      span = Math.max(6, Math.min(200, span * Math.exp(event.deltaY * 1e-3)));
+    };
+    return (camera, w, h) => {
+      const scale2 = span / Math.min(w, h) / 2;
+      camera.left = -w * scale2;
+      camera.right = w * scale2;
+      camera.bottom = -h * scale2;
+      camera.top = h * scale2;
+      camera.position.setFromSpherical(view).add(new THREE.Vector3(0, 18, -4));
+      camera.lookAt(0, 18, -4);
+      camera.updateProjectionMatrix();
+    };
+  }
+  function installFirstPerson() {
+    if (typeof Property === "undefined" || typeof ModelProject === "undefined" || typeof Blockbench.on !== "function") return;
+    const property = new Property(ModelProject, "object", mappingKey, {
+      exposed: false,
+      default: () => void 0,
+      condition: (project) => project?.format?.id === "geckolib_model"
+    });
+    const handles = [property];
+    const buttons = /* @__PURE__ */ new Map();
+    let active;
+    const on = (event, callback) => handles.push(Blockbench.on(event, callback));
+    on("create_undo_save", ({ save, aspects }) => {
+      if (aspects?.[mappingKey]) save[mappingKey] = structuredClone(Project[mappingKey] ?? null);
+    });
+    on("load_undo_save", ({ save }) => {
+      if (!Object.hasOwn(save, mappingKey)) return;
+      if (save[mappingKey] == null) delete Project[mappingKey];
+      else Project[mappingKey] = structuredClone(save[mappingKey]);
+    });
+    function stop() {
+      if (!active) return;
+      const { layer, button, frame: frame2, renderer, third } = active;
+      active = void 0;
+      layer.remove();
+      button.textContent = third ? "\u7B2C\u4E09\u4EBA\u79F0" : "\u7B2C\u4E00\u4EBA\u79F0";
+      button.title = third ? "\u67E5\u770B\u73A9\u5BB6\u6301\u63E1\uFF0C\u62D6\u52A8\u65CB\u8F6C\u3001\u6EDA\u8F6E\u7F29\u653E" : "\u9884\u89C8\u5F53\u524D\u65F6\u95F4\u8F74\u59FF\u6001\u548C\u51C6\u661F";
+      button.setAttribute("aria-pressed", "false");
+      frame2?.dispose();
+      renderer?.dispose();
+      renderer?.forceContextLoss?.();
+    }
+    function reset() {
+      stop();
+      for (const button of buttons.values()) button.remove();
+      buttons.clear();
+    }
+    function draw() {
+      if (!active) return;
+      try {
+        const { project, binding, renderer, layer, frame: frame2, crosshair } = active;
+        if (Project !== project || binding !== project[mappingKey] || !layer.isConnected) return stop();
+        const w = layer.clientWidth, h = layer.clientHeight;
+        if (!w || !h) return;
+        const aspect = active.third ? w / h : frame2.camera.aspect;
+        const scale2 = Math.min(w / aspect, h);
+        const width = Math.max(1, Math.round(scale2 * aspect)), height = Math.max(1, Math.round(scale2));
+        active.orbit?.(frame2.camera, w, h);
+        const canvas = renderer.domElement;
+        if (canvas.width !== width || canvas.height !== height) renderer.setSize(width, height, false);
+        if (crosshair && (crosshair.width !== width || crosshair.height !== height)) {
+          crosshair.width = width;
+          crosshair.height = height;
+          drawCrosshair(crosshair.getContext("2d"), 0, 0, width, height);
+        }
+        frame2.sync();
+        renderer.render(frame2.scene, frame2.camera);
+        if (renderer.getContext().isContextLost()) throw Error("WebGL \u4E0A\u4E0B\u6587\u5DF2\u4E22\u5931");
+      } catch (error) {
+        stop();
+        Blockbench.showQuickMessage(`\u6620\u5C04\u9884\u89C8\u5931\u8D25\uFF1A${error.message}`);
+      }
+    }
+    function toggle(preview, button, third) {
+      const closing = active?.button === button;
+      stop();
+      if (closing) return;
+      try {
+        const layer = document.createElement("div");
+        active = { project: Project, binding: Project[mappingKey], layer, button, third };
+        const frame2 = active.frame = createMappedScene(Project, third);
+        const renderer = active.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        layer.className = "bb-new-eyes";
+        layer.append(renderer.domElement);
+        layer.onmousedown = (event) => event.stopPropagation();
+        if (third) active.orbit = orbit(layer);
+        else {
+          active.crosshair = document.createElement("canvas");
+          active.crosshair.width = 0;
+          layer.append(active.crosshair);
+        }
+        preview.node.append(layer);
+        button.textContent = "\u8FD4\u56DE\u6A21\u578B";
+        button.setAttribute("aria-pressed", "true");
+        button.title = third ? "\u7B2C\u4E09\u4EBA\u79F0 \xB7 \u62D6\u52A8\u65CB\u8F6C\u3001\u6EDA\u8F6E\u7F29\u653E \xB7 \u8FD4\u56DE\u7F16\u8F91\u89C6\u89D2" : `\u7B2C\u4E00\u4EBA\u79F0 \xB7 ${frame2.camera.fov}\xB0 \xB7 \u8FD4\u56DE\u7F16\u8F91\u89C6\u89D2`;
+        draw();
+      } catch (error) {
+        stop();
+        Blockbench.showQuickMessage(`\u6620\u5C04\u9884\u89C8\u5931\u8D25\uFF1A${error.message}`);
+      }
+    }
+    function update() {
+      if (!Project?.[mappingKey] || Project.format.id !== "geckolib_model") {
+        if (buttons.size) reset();
+        return;
+      }
+      for (const [preview, button] of buttons) {
+        if (button.isConnected && preview.canvas.isConnected) continue;
+        if (active?.button.parentNode === button) stop();
+        button.remove();
+        buttons.delete(preview);
+      }
+      for (const preview of Preview.all) {
+        if (preview.offscreen || !preview.canvas?.isConnected || buttons.has(preview)) continue;
+        const bar = document.createElement("div");
+        bar.className = "bb-new-eyes-toggle";
+        for (const third of [false, true]) {
+          const button = document.createElement("button");
+          button.textContent = third ? "\u7B2C\u4E09\u4EBA\u79F0" : "\u7B2C\u4E00\u4EBA\u79F0";
+          button.title = third ? "\u67E5\u770B\u73A9\u5BB6\u6301\u63E1\uFF0C\u62D6\u52A8\u65CB\u8F6C\u3001\u6EDA\u8F6E\u7F29\u653E" : "\u9884\u89C8\u5F53\u524D\u65F6\u95F4\u8F74\u59FF\u6001\u548C\u51C6\u661F";
+          button.type = "button";
+          button.setAttribute("aria-pressed", "false");
+          button.onclick = (event) => {
+            event.stopPropagation();
+            toggle(preview, button, third);
+          };
+          bar.append(button);
+        }
+        preview.node.append(bar);
+        buttons.set(preview, bar);
+      }
+      draw();
+    }
+    handles.push(Blockbench.addCSS(`
+    .preview .bb-new-eyes-toggle { position:absolute; z-index:6; bottom:12px; right:12px; display:flex; gap:4px; max-width:calc(100% - 24px); flex-wrap:wrap; justify-content:flex-end; }
+    .preview .bb-new-eyes-toggle button { width:auto; padding:0 12px; background:var(--color-button); color:var(--color-text); }
+    .preview .bb-new-eyes-toggle button:hover,.preview .bb-new-eyes-toggle button[aria-pressed=true] { background:var(--color-accent); color:var(--color-accent_text); }
+    .preview .bb-new-eyes { position:absolute; inset:0; z-index:5; display:grid; grid-template:100% / 100%; place-items:center; background:var(--color-back); overflow:hidden; }
+    .preview .bb-new-eyes canvas { position:static; grid-area:1 / 1; width:auto; height:auto; pointer-events:none; }
+    .preview .bb-new-eyes canvas:first-child { background:#202733; }
+  `));
+    on("render_frame", update);
+    on("unselect_project", reset);
+    on("select_no_project", reset);
+    function refreshFrame() {
+      if (!active || active.project !== Project || !Project?.[mappingKey]) return stop();
+      try {
+        const frame2 = createMappedScene(Project, active.third);
+        active.frame.dispose();
+        active.frame = frame2;
+        active.binding = Project[mappingKey];
+      } catch (error) {
+        stop();
+        Blockbench.showQuickMessage(error.message);
+      }
+    }
+    on("finished_edit", refreshFrame);
+    on("undo", refreshFrame);
+    on("redo", refreshFrame);
+    return () => {
+      reset();
+      for (const handle of handles) handle?.delete();
+    };
+  }
+
+  // desktop/rig.js
+  var rigHelp = `GeckoLib/\u57FA\u5CA9\u65B9\u76D2\u5B9E\u4F53\u7528 bb_edit.groups \u5EFA\u9AA8\u9ABC\uFF0Cbb_inspect(section="groups") \u67E5\u5C42\u7EA7\u4E0E\u8F74\u5FC3\u3002\u6B64\u5904\u7A7A\u67E5\u4E0D\u542B\u666E\u901A\u7EC4\uFF0C\u8FD4\u56DE [] \u4E0D\u8868\u793A\u6CA1\u6709\u7EC4\u9AA8\u9ABC\u3002
+\u9AA8\u67B6 items\uFF1Atype\uFF08armature/bone/locator/ik\uFF09\u3001name\u3001parent\u3001origin \u6216 position\uFF1Bid \u6309\u540D\u79F0\u6216 UUID \u4FEE\u6539\uFF0C\u7236\u8282\u70B9\u5728\u524D\u3002bind:[{mesh,armature}]\u3002
+IK \u7528 type:ik\uFF0Cposition \u4E3A\u521D\u59CB\u4F4D\u7F6E\u3002target \u4E3A\u672B\u7AEF\u7EC4\u3001\u9AA8\u9ABC\u6216\u5B9A\u4F4D\u5668\uFF0Csource \u4E3A\u53C2\u4E0E\u6C42\u89E3\u7684\u8D77\u59CB\u7956\u5148\u9AA8\u9ABC\u7EC4\u6216\u9AA8\u9ABC\uFF1B\u7701\u7565 source \u4ECE\u63A7\u5236\u5668\u7236\u7EA7\u4EE5\u4E0B\u5F00\u59CB\u3002pole \u6307\u5B9A\u7EC4\u3001\u5B9A\u4F4D\u5668\u6216\u53E6\u4E00\u7A7A\u7269\u4F53\u63A7\u5236\u5F2F\u66F2\u65B9\u5411\uFF1Block_ik_target_rotation \u9501\u5B9A\u672B\u7AEF\u671D\u5411\u3002parent\u3001target\u3001source\u3001pole \u7528\u7A7A\u4E32\u89E3\u9664\u3002\u65E0 target \u7684 ik \u53EF\u4F5C\u6781\u70B9\u3002
+\u7528 bb_motion \u7684 controller \u540D\u79F0\u6216 UUID \u5199 position \u504F\u79FB\uFF0C\u81F3\u5C11\u4E00\u4E2A\u4F4D\u7F6E\u952E\u624D\u542F\u52A8 IK\u3002\u7A7A\u53C2\u6570\u8FD4\u56DE [\u7C7B\u578B,\u540D\u79F0,UUID,\u7236UUID,\u539F\u70B9,\u4F4D\u7F6E,IK\u8BBE\u7F6E?]\uFF0CIK \u8BBE\u7F6E\u7684\u5F15\u7528\u4E3A UUID\u3002`;
+  var types2 = { armature: () => Armature, bone: () => ArmatureBone, locator: () => Locator, ik: () => NullObject };
+  var allowed = {
+    target: ["group", "armature_bone", "locator"],
+    source: ["group", "armature_bone"],
+    pole: ["group", "locator", "null_object"]
+  };
+  function lookup(id, field) {
+    if (typeof id !== "string" || !id.trim()) throw Error(`${field} \u9700\u4E3A\u540D\u79F0\u6216 UUID`);
+    const nodes = [...Group.all, ...Outliner.elements];
+    const exact = nodes.find((node) => node.uuid === id);
+    if (exact) return exact;
+    const matches = nodes.filter((node) => node.name === id);
+    if (!matches.length) throw Error(`${field}=${id} \u672A\u5339\u914D\u5230\u5BF9\u8C61\uFF0C\u8BF7\u6838\u5BF9\u540D\u79F0\u6216 UUID`);
+    if (matches.length > 1) throw Error(`${field}=${id} \u5339\u914D\u591A\u4E2A\u5BF9\u8C61\uFF0C\u8BF7\u6539\u7528 UUID`);
+    return matches[0];
+  }
+  function describe(node) {
+    const row = [node.type, node.name, node.uuid, node.parent?.uuid, node.origin, node.position];
+    if (node.type === "null_object") row.push({
+      target: node.ik_target || "",
+      source: node.ik_source || "",
+      pole: node.ik_pole || "",
+      lock_ik_target_rotation: !!node.lock_ik_target_rotation
+    });
+    return row;
+  }
+  function attributes(item, label3) {
+    const data = {};
+    if (item.name !== void 0) {
+      if (typeof item.name !== "string" || !item.name.trim()) throw Error(`${label3}.name \u4E0D\u80FD\u4E3A\u7A7A`);
+      data.name = item.name;
+    }
+    for (const key of ["origin", "position", "rotation"]) {
+      const value = item[key];
+      if (value === void 0) continue;
+      if (!Array.isArray(value) || value.length !== 3 || !value.every(Number.isFinite)) throw Error(`${label3}.${key} \u9700\u8981\u4E09\u4E2A\u6709\u9650\u6570\u503C`);
+      data[key] = value;
+    }
+    if (item.type === "ik" || item.type === "locator") {
+      if (data.origin && !data.position) data.position = data.origin;
+      delete data.origin;
+    }
+    if (item.type === "bone" && data.position && !data.origin) data.origin = data.position;
+    for (const key of ["length", "width", "connected", "lock_ik_target_rotation"]) {
+      if (item[key] === void 0) continue;
+      if (["length", "width"].includes(key) ? !Number.isFinite(item[key]) : typeof item[key] !== "boolean") throw Error(`${label3}.${key} \u7C7B\u578B\u65E0\u6548`);
+      data[key] = item[key];
+    }
+    return data;
+  }
+  function setParent(node, id, label3) {
+    const parent = id === "" || id === null ? "root" : lookup(id, label3);
+    if (parent !== "root") {
+      if (!Array.isArray(parent.children)) throw Error(`${label3} \u9700\u8981\u80FD\u5BB9\u7EB3\u5B50\u8282\u70B9\u7684\u7236\u7EA7`);
+      if (parent.locked) throw Error(`${label3}\u300C${parent.name}\u300D\u5DF2\u9501\u5B9A`);
+      for (let p = parent; p && p !== "root"; p = p.parent) {
+        if (p === node) throw Error(`${label3} \u4E0D\u80FD\u4EA7\u751F\u5FAA\u73AF\u7236\u7EA7`);
+      }
+    }
+    if (parent !== node.parent) node.addTo(parent);
+    if (node.parent !== parent) throw Error(`${label3} \u4E0D\u662F\u6709\u6548\u7236\u7EA7`);
+  }
+  function resolveIK(node, item, label3, byId) {
+    const refs = {}, data = {};
+    for (const [key, kinds] of Object.entries(allowed)) {
+      const field = `ik_${key}`;
+      const id = item[key] === void 0 ? node[field] : item[key];
+      if (id !== "" && id != null) {
+        const ref = item[key] === void 0 ? byId.get(id) : lookup(id, `${label3}.${key}`);
+        if (!ref) throw Error(`${label3}.${key} \u5F15\u7528\u7684\u5BF9\u8C61 ${id} \u5DF2\u4E0D\u5B58\u5728\uFF0C\u8BF7\u7528 rig \u6539\u7ED1\u6216\u89E3\u9664\u5F15\u7528`);
+        if (!kinds.includes(ref.type) || ref === node) throw Error(`${label3}.${key} \u9700\u5F15\u7528\u5176\u4ED6 ${kinds.join(" / ")} \u8282\u70B9`);
+        refs[key] = ref;
+      }
+      data[field] = refs[key]?.uuid ?? "";
+    }
+    const { target, source, pole } = refs;
+    if (target) {
+      const boundary = source ?? node.parent;
+      const chain = /* @__PURE__ */ new Set();
+      for (let p = target; p !== boundary; p = p.parent) {
+        if (!p || p === "root" || chain.has(p)) throw Error(`${label3}.source \u6216\u63A7\u5236\u5668\u7236\u7EA7\u9700\u4E3A target \u7684\u7956\u5148`);
+        chain.add(p);
+      }
+      if (source) chain.add(source);
+      if (chain.size < 2) throw Error(`${label3} IK \u94FE\u8FC7\u77ED\uFF0C\u9700\u81F3\u5C11\u4E00\u6839\u53C2\u4E0E\u65CB\u8F6C\u7684\u9AA8\u9ABC\u548C\u672B\u7AEF`);
+      for (const anchor of [node, pole]) {
+        const seen = /* @__PURE__ */ new Set();
+        for (let p = anchor; p && p !== "root"; p = p.parent) {
+          if (seen.has(p)) throw Error(`${label3} \u63A7\u5236\u5668\u6216 pole \u7684\u7236\u7EA7\u5F62\u6210\u5FAA\u73AF`);
+          seen.add(p);
+          if (chain.has(p)) throw Error(`${label3} \u63A7\u5236\u5668\u6216 pole \u4E0D\u80FD\u4F4D\u4E8E\u81EA\u8EAB\u9A71\u52A8\u7684 IK \u94FE\u5185`);
+        }
+      }
+    }
+    return data;
+  }
+  var indexNodes = () => new Map([...Group.all, ...Outliner.elements].map((node) => [node.uuid, node]));
+  var ikFields = Object.keys(allowed).map((key) => `ik_${key}`);
+  function watchIK() {
+    if (!Outliner.elements.some((node) => node.type === "null_object")) return () => {
+    };
+    const before = indexNodes();
+    const bindings = /* @__PURE__ */ new Map();
+    for (const node of Outliner.elements) {
+      if (node.type !== "null_object") continue;
+      const ids = ikFields.map((key) => node[key]);
+      const parents = /* @__PURE__ */ new Map();
+      for (const start of [node, ...ids.map((id) => before.get(id))]) {
+        for (let p = start; p && p !== "root" && !parents.has(p); p = p.parent) parents.set(p, p.parent);
+      }
+      bindings.set(node, { ids, parents });
+    }
+    return (edited, after = indexNodes()) => {
+      for (const node of Outliner.elements) {
+        if (node.type !== "null_object" || edited?.has(node)) continue;
+        const previous = bindings.get(node);
+        const label3 = `IK\u300C${node.name}\u300D`;
+        if (previous) {
+          const lost = ikFields.find((key, i) => previous.ids[i] && previous.ids[i] !== node[key]);
+          if (lost) throw Error(`${label3}.${lost.slice(3)} \u5F15\u7528\u5DF2\u6539\u53D8\uFF0C\u8BF7\u5148\u7528 rig \u6539\u7ED1\u6216\u89E3\u9664\u5F15\u7528`);
+          if (![...previous.parents].some(([p, parent]) => after.get(p.uuid) !== p || p.parent !== parent)) continue;
+        }
+        resolveIK(node, {}, label3, after);
+      }
+    };
+  }
+  function editRig({ items = [], bind = [] } = {}) {
+    if (!Array.isArray(items) || !Array.isArray(bind)) throw Error("items \u548C bind \u5E94\u4E3A\u6570\u7EC4");
+    if (!items.length && !bind.length) {
+      const nodes = Outliner.elements.filter((o) => ["armature", "armature_bone", "locator", "null_object"].includes(o.type));
+      return { text: JSON.stringify(nodes.map(describe)) };
+    }
+    if (Undo.current_save) throw Error("\u8BF7\u5148\u5B8C\u6210\u6216\u53D6\u6D88\u5F53\u524D\u7F16\u8F91");
+    const aspects = { elements: [...Outliner.elements], outliner: true };
+    Undo.initEdit(aspects);
+    try {
+      const verifyIK = watchIK();
+      const nodes = items.map((item, index) => {
+        const label3 = `items[${index}]`;
+        if (!item || !Object.hasOwn(types2, item.type)) throw Error(`${label3}.type \u53EF\u9009 armature\u3001bone\u3001locator\u3001ik`);
+        if (["armature", "bone"].includes(item.type) && !Format.armature_rig) throw Error(`${label3}.type=${item.type} \u9700\u8981\u652F\u6301\u9AA8\u67B6\u7684\u5DE5\u7A0B\u683C\u5F0F`);
+        if (item.type === "ik" && !Format.animation_mode) throw Error(`${label3} IK \u9700\u8981\u652F\u6301\u52A8\u753B\u7684\u5DE5\u7A0B\u683C\u5F0F`);
+        const Type = types2[item.type]();
+        const node = item.id === void 0 ? new Type() : lookup(item.id, `${label3}.id`);
+        if (!(node instanceof Type)) throw Error(`${label3}.id\u300C${item.id}\u300D\u4E0E type=${item.type} \u7C7B\u578B\u4E0D\u7B26`);
+        if (node.locked) throw Error(`${label3} \u7684\u9AA8\u67B6\u5BF9\u8C61\u300C${node.name}\u300D\u5DF2\u9501\u5B9A\uFF0C\u89E3\u9501\u540E\u91CD\u8BD5`);
+        node.extend(attributes(item, label3));
+        if (item.parent !== void 0) setParent(node, item.parent, `${label3}.parent`);
+        if (item.id === void 0) {
+          if (item.type === "ik") node.export = false;
+          aspects.elements.push(node);
+          node.init();
+        }
+        return node;
+      });
+      for (const [i, binding] of bind.entries()) {
+        const mesh = lookup(binding?.mesh, `bind[${i}].mesh`);
+        const armature = lookup(binding?.armature, `bind[${i}].armature`);
+        if (!(mesh instanceof Mesh) || !(armature instanceof Armature)) throw Error(`bind[${i}] \u9700\u6307\u5B9A\u7F51\u683C\u4E0E\u9AA8\u67B6`);
+        if (mesh.locked) throw Error(`bind[${i}].mesh \u5DF2\u9501\u5B9A`);
+        setParent(mesh, armature.uuid, `bind[${i}].armature`);
+      }
+      const byId = indexNodes(), edited = /* @__PURE__ */ new Set();
+      items.forEach((item, index) => {
+        if (item.type !== "ik") return;
+        const node = nodes[index];
+        node.extend(resolveIK(node, item, `items[${index}]`, byId));
+        edited.add(node);
+      });
+      verifyIK(edited, byId);
+      Undo.finishEdit("Build rig");
+      Canvas.updateAll();
+      if (globalThis.Modes?.animate) Animator.preview();
+      return { text: JSON.stringify(nodes.map((o) => [o.name, o.uuid])) };
+    } catch (error) {
+      if (Undo.current_save) Undo.cancelEdit(true);
+      throw error;
+    }
+  }
+
+  // desktop/rig-view.js
+  var axes4 = ["x", "y", "z"];
+  var options = (nodes) => Object.fromEntries(nodes.map((node) => [node.uuid, node.name]));
+  var select = (label3, options2, value) => ({ type: "select", label: label3, options: options2, value });
+  var vector5 = (label3, value) => ({ type: "vector", label: label3, value: value?.slice() ?? [0, 0, 0] });
+  var parentField = (parent, groups) => select("\u7236\u9AA8\u9ABC", { root: "\u6839\u5C42\u7EA7", ...options(groups) }, parent?.uuid ?? "root");
+  function boneDialog(open, bone) {
+    const groups = Group.all.filter((g) => !bone || g !== bone && !g.isChildOf(bone));
+    const cubes = bone ? [] : Cube.selected.filter((c) => !c.locked);
+    const parent = bone ? bone.parent : Group.first_selected ?? cubes[0]?.parent;
+    open(bone ? "\u4FEE\u6539\u9AA8\u9ABC" : "\u65B0\u589E\u9AA8\u9ABC", {
+      name: { label: "\u540D\u79F0", value: bone?.name ?? "bone" },
+      parent: parentField(parent, groups),
+      origin: vector5("\u5173\u8282\u4F4D\u7F6E XYZ", bone?.origin ?? cubes[0]?.origin ?? parent?.origin),
+      rotation: vector5("\u9759\u6B62\u65CB\u8F6C\uFF08\u5EA6\uFF09", bone?.rotation),
+      ...cubes.length && { attach: { label: `\u7ED1\u5B9A\u9009\u4E2D\u65B9\u76D2\uFF08${cubes.length}\uFF09`, type: "checkbox", value: false } }
+    }, ({ name, origin, rotation, parent: parent2, attach }) => {
+      const target = parent2 === "root" ? "root" : Group.all.find((g) => g.uuid === parent2);
+      if (!Modes.edit || bone?.locked || bone && !Group.all.includes(bone)) throw Error("\u8BF7\u5728\u7F16\u8F91\u6A21\u5F0F\u4E0B\u9009\u62E9\u672A\u9501\u5B9A\u7684\u9AA8\u9ABC");
+      if (!target || target.locked || bone && target !== "root" && (target === bone || target.isChildOf(bone))) throw Error("\u7236\u9AA8\u9ABC\u65E0\u6548\u3001\u5DF2\u9501\u5B9A\u6216\u5C06\u9020\u6210\u5FAA\u73AF");
+      const data = { name: name.trim(), origin, rotation };
+      const draft = new Group(data);
+      if (!draft.name || draft.name !== data.name || Format.id === "geckolib_model" && !/^[-a-zA-Z0-9_.]+$/.test(data.name)) throw Error("\u9AA8\u9ABC\u540D\u79F0\u4E0D\u7B26\u5408\u5DE5\u7A0B\u683C\u5F0F\uFF0C\u8BF7\u4F7F\u7528\u5B57\u6BCD\u3001\u6570\u5B57\u6216\u4E0B\u5212\u7EBF");
+      if (Group.all.some((g) => g !== bone && g.name === draft.name)) throw Error("\u5DF2\u6709\u540C\u540D\u9AA8\u9ABC\uFF0C\u8BF7\u66F4\u6362\u540D\u79F0");
+      if (attach && cubes.some((c) => c.locked || !Cube.all.includes(c))) throw Error("\u9009\u4E2D\u7684\u65B9\u76D2\u5DF2\u53D1\u751F\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9");
+      const aspects = { groups: bone ? [bone] : [], outliner: true, selection: true, elements: attach ? cubes : [] };
+      Undo.initEdit(aspects);
+      try {
+        if (bone) {
+          if (bone.parent !== target) {
+            const verifyIK = watchIK();
+            bone.addTo(target);
+            verifyIK();
+          }
+          if (bone.name !== data.name) {
+            for (const clip of Project.animations) if (clip.animators[bone.uuid]?.keyframes.length) clip.saved = false;
+          }
+          bone.extend(data);
+        } else {
+          aspects.groups.push(draft);
+          draft.addTo(target).init();
+          if (attach) for (const cube3 of cubes) cube3.addTo(draft);
+          draft.select();
+        }
+        Canvas.updateAll();
+        Undo.finishEdit(bone ? "\u4FEE\u6539\u9AA8\u9ABC" : "\u65B0\u589E\u9AA8\u9ABC");
+      } catch (error) {
+        if (Undo.current_save) Undo.cancelEdit(true);
+        throw error;
+      }
+    });
+  }
+  function ikDialog(open, node) {
+    const groups = Group.all, ends = [...groups, ...Locator.all];
+    const bones = Format.armature_rig ? [...groups, ...ArmatureBone.all] : groups;
+    const selected = Locator.selected[0] ?? Group.first_selected;
+    const initial = !node && selected?.mesh && Project.model_3d ? Project.model_3d.worldToLocal(selected.mesh.getWorldPosition(new THREE.Vector3())).toArray() : selected?.origin;
+    const controls2 = NullObject.all.filter((n) => n !== node);
+    const linked = (form) => form.target !== "none";
+    open(node ? "\u4FEE\u6539 IK \u63A7\u5236\u5668" : "\u65B0\u589E IK \u63A7\u5236\u5668", {
+      name: { label: "\u540D\u79F0", value: node?.name ?? `ik_${selected?.name ?? "control"}` },
+      parent: parentField(node?.parent, groups),
+      position: vector5("\u63A7\u5236\u70B9\u4F4D\u7F6E XYZ", node?.position ?? initial),
+      target: select("\u94FE\u672B\u7AEF", { none: "\u65E0 \xB7 \u4F5C\u4E3A\u72EC\u7ACB\u65B9\u5411\u70B9", ...options([...bones, ...Locator.all]) }, (node ? node.ik_target : selected?.uuid) || "none"),
+      source: { ...select("\u94FE\u8D77\u70B9", { none: "\u81EA\u52A8", ...options(bones) }, node?.ik_source || "none"), condition: linked },
+      pole: { ...select("\u5F2F\u66F2\u65B9\u5411\u70B9", { none: "\u81EA\u52A8", ...options([...ends, ...controls2]) }, node?.ik_pole || "none"), condition: linked },
+      lock: { label: "\u9501\u5B9A\u672B\u7AEF\u65CB\u8F6C", type: "checkbox", value: !!node?.lock_ik_target_rotation, condition: linked },
+      help: { type: "info", text: "\u94FE\u8D77\u70B9\u5E94\u662F\u672B\u7AEF\u7684\u7956\u5148\u3002\u53EF\u5148\u521B\u5EFA\u72EC\u7ACB\u65B9\u5411\u70B9\uFF0C\u518D\u6307\u5B9A\u8098\u3001\u819D\u7684\u5F2F\u66F2\u65B9\u5411\u3002\u5728\u52A8\u753B\u6A21\u5F0F\u79FB\u52A8\u63A7\u5236\u5668\u5373\u53EF\u6253\u952E\u3002" }
+    }, (form) => {
+      if (!form.name.trim()) throw Error("\u8BF7\u586B\u5199\u63A7\u5236\u5668\u540D\u79F0");
+      const link = (key) => linked(form) && form[key] !== "none" ? form[key] : "";
+      editRig({ items: [{
+        type: "ik",
+        ...node && { id: node.uuid },
+        name: form.name.trim(),
+        position: form.position,
+        parent: form.parent === "root" ? "" : form.parent,
+        target: link("target"),
+        source: link("source"),
+        pole: link("pole"),
+        lock_ik_target_rotation: linked(form) && form.lock
+      }] });
+    });
+  }
+  function constraintDialog(open, rule) {
+    if (!rule && !Group.all.length) return Blockbench.showQuickMessage("\u8BF7\u5148\u5728\u7F16\u8F91\u6A21\u5F0F\u65B0\u589E\u9AA8\u9ABC");
+    const groups = options(Group.all), bone = rule?.bone ?? Group.first_selected?.uuid ?? Group.all[0]?.uuid;
+    const copy = (form2) => form2.type.startsWith("copy_");
+    const form = {
+      type: select("\u7EA6\u675F\u7C7B\u578B", constraintLabels, rule?.type ?? (Group.all.length > 1 ? "copy_position" : "limit_rotation")),
+      bone: select("\u53D7\u63A7\u9AA8\u9ABC", groups, bone),
+      source: { ...select("\u9A71\u52A8\u9AA8\u9ABC", groups, rule?.source ?? Group.all.find((g) => g.uuid !== bone)?.uuid), condition: copy },
+      axes: {
+        type: "inline_multi_select",
+        label: "\u751F\u6548\u8F74",
+        options: { x: "X", y: "Y", z: "Z" },
+        value: Object.fromEntries(axes4.map((a) => [a, (rule?.axes ?? "xyz").includes(a)]))
+      },
+      ratio: { label: "\u8DDF\u968F\u500D\u6570", type: "number", value: rule?.ratio ?? 1, step: 0.1, condition: copy },
+      offset: { ...vector5("\u504F\u79FB XYZ", rule?.offset), condition: copy },
+      help: { type: "info", text: "\u4F4D\u7F6E\u8DDF\u968F\u4F7F\u7528\u6A21\u578B\u7A7A\u95F4\uFF0C\u65CB\u8F6C\u548C\u9650\u5236\u76F8\u5BF9\u5C40\u90E8\u9759\u6B62\u59FF\u6001\u3002\u65CB\u8F6C\u7528\u5EA6\uFF0C\u4F4D\u79FB\u7528\u6A21\u578B\u5355\u4F4D\u3002\u53D6\u6D88\u52FE\u9009\u7684\u4E0A\u4E0B\u9650\u4E0D\u751F\u6548\u3002" }
+    };
+    for (const [i, axis] of axes4.entries()) {
+      for (const end of ["min", "max"]) {
+        const value = rule?.[end]?.[i];
+        form[axis + end] = {
+          type: "number",
+          label: `${axis.toUpperCase()} ${end === "min" ? "\u4E0B\u9650" : "\u4E0A\u9650"}`,
+          toggle_enabled: true,
+          toggle_default: value != null,
+          value: value ?? 0,
+          condition: (f) => !copy(f) && f.axes[axis]
+        };
+      }
+    }
+    if (rule) form.remove = { type: "checkbox", label: "\u79FB\u9664\u6B64\u7EA6\u675F", value: false };
+    open(rule ? "\u4FEE\u6539\u9AA8\u9ABC\u7EA6\u675F" : "\u65B0\u589E\u9AA8\u9ABC\u7EA6\u675F", form, (f) => {
+      if (rule && f.remove) return changeConstraints({ remove: [rule.id] });
+      const active = axes4.filter((a) => f.axes[a]).join("");
+      if (!active) throw Error("\u8BF7\u81F3\u5C11\u9009\u62E9\u4E00\u4E2A\u751F\u6548\u8F74");
+      const item = { ...rule && { id: rule.id }, type: f.type, bone: f.bone, axes: active };
+      if (copy(f)) Object.assign(item, { source: f.source, ratio: f.ratio, offset: f.offset });
+      else for (const end of ["min", "max"]) {
+        const values = axes4.map((a) => f.axes[a] ? f[a + end] : null);
+        if (values.some((v) => v != null)) item[end] = values;
+      }
+      changeConstraints({ items: [item] });
+    });
+  }
+  function installRigView() {
+    if (typeof MenuBar === "undefined" || typeof Dialog === "undefined" || !globalThis.Blockbench?.on) return () => {
+    };
+    const layers = /* @__PURE__ */ new Map();
+    let visible3 = false, dialog;
+    const available = () => !!Project && Format.bone_rig && Format.animation_mode && (Modes.edit || Modes.animate);
+    function clear() {
+      for (const layer of layers.values()) layer.remove();
+      layers.clear();
+    }
+    function draw() {
+      if (!visible3 || !available() || !Canvas.show_gizmos) {
+        if (layers.size) clear();
+        return;
+      }
+      for (const [view, layer] of layers) {
+        if (view.canvas.isConnected && layer.isConnected && Preview.all.includes(view)) continue;
+        layer.remove();
+        layers.delete(view);
+      }
+      for (const view of Preview.all) {
+        if (view.offscreen || !view.canvas?.isConnected) continue;
+        if (!layers.has(view)) {
+          const layer = document.createElement("canvas");
+          layer.style.cssText = "position:absolute;pointer-events:none;z-index:1";
+          view.node.append(layer);
+          layers.set(view, layer);
+        }
+        drawBones(view, layers.get(view));
+      }
+    }
+    function reset() {
+      clear();
+      dialog?.close();
+    }
+    function open(title, form, save) {
+      const project = Project;
+      dialog = new Dialog("bb_new_rig_editor", {
+        title,
+        form,
+        width: 500,
+        onConfirm(values) {
+          try {
+            if (Project !== project || !available() || Undo.current_save) throw Error("\u8BF7\u5148\u7ED3\u675F\u5F53\u524D\u64CD\u4F5C\u5E76\u91CD\u65B0\u6253\u5F00\u8BBE\u7F6E");
+            save(values);
+          } catch (error) {
+            Blockbench.showQuickMessage(error.message, 3600);
+            return false;
+          }
+        },
+        onButton() {
+          dialog = void 0;
+          queueMicrotask(() => this.delete());
+        }
+      });
+      dialog.show();
+    }
+    function actions(label3, icon, edit2, nodes, describe2 = (n) => n.name) {
+      return [
+        { name: `\u65B0\u589E${label3}`, icon, click: () => edit2(open) },
+        {
+          name: `\u4FEE\u6539${label3}`,
+          icon: "edit",
+          searchable: true,
+          children: nodes.map((n) => ({ name: describe2(n), icon, marked: !!n.selected, click: () => edit2(open, n) }))
+        }
+      ];
+    }
+    const menu = { id: "bb_new_rig", name: "\u9AA8\u9ABC\u4E0E\u7EA6\u675F", icon: "account_tree", condition: available, children() {
+      const names = options(Group.all);
+      return [
+        { name: "\u663E\u793A\u9AA8\u9ABC\u8FDE\u7EBF", icon: () => visible3, click() {
+          visible3 = !visible3;
+          draw();
+        } },
+        ...Modes.edit ? actions("\u9AA8\u9ABC", "account_tree", boneDialog, Group.all) : [],
+        ...actions(" IK \u63A7\u5236\u5668", "control_camera", ikDialog, NullObject.all),
+        ...actions("\u7EA6\u675F", "link", constraintDialog, listConstraints(), (rule) => `${names[rule.bone] ?? "\u7F3A\u5931\u9AA8\u9ABC"} \xB7 ${constraintLabels[rule.type]} ${rule.axes.toUpperCase()}${rule.source ? ` \u2190 ${names[rule.source] ?? "\u7F3A\u5931\u9AA8\u9ABC"}` : ""}`)
+      ];
+    } };
+    MenuBar.addAction(menu, "tools");
+    const addMenu = globalThis.BarItems?.add_element?.side_menu;
+    const quick = {
+      id: "bb_new_add_ik",
+      name: "\u6DFB\u52A0 IK \u63A7\u5236\u5668",
+      icon: "control_camera",
+      condition: available,
+      click() {
+        ikDialog(open);
+      }
+    };
+    addMenu?.addAction(quick);
+    const context = NullObject.prototype.menu;
+    context?.addAction({
+      id: "bb_new_edit_ik",
+      name: "\u4FEE\u6539 IK \u63A7\u5236\u5668",
+      icon: "control_camera",
+      condition: available,
+      click(node) {
+        ikDialog(open, node);
+      }
+    }, 0);
+    const handles = [Blockbench.on("render_frame", draw), Blockbench.on("unselect_project", reset), Blockbench.on("select_no_project", reset)];
+    return () => {
+      reset();
+      for (const handle of handles) handle.delete();
+      addMenu?.removeAction(quick.id);
+      context?.removeAction("bb_new_edit_ik");
+      MenuBar.removeAction("tools." + menu.id);
     };
   }
 
@@ -4859,36 +8127,7 @@ ${r.name} \xB7 ${r.count}/${r.maxCubes} \u76D2\uFF0C`;
       const data = { format_version: "1.10.0", particle_effect: { description: { identifier, basic_render_parameters: { material: "particles_alpha", texture: "textures/particle/particles" } }, components: definitions } };
       return { text: JSON.stringify(data), file: JSON.stringify(data, null, 2) };
     });
-    add3("rig", "\u9AA8\u67B6 items\uFF1Atype\uFF08armature/bone/locator/ik\uFF09\u3001name\u3001parent\u3001origin \u6216 position\uFF1Bid \u4FEE\u6539\uFF0CIK \u7528 target/source/pole\u3002bind:[{mesh,armature}]\u3002", ({ items = [], bind = [] }) => {
-      const types = { armature: () => Armature, bone: () => ArmatureBone, locator: () => Locator, ik: () => NullObject };
-      const nodes = () => [...Outliner.elements, ...Group.all];
-      const lookup = (id, field) => find2(nodes(), id, field);
-      if (!items.length && !bind.length) return info2(nodes().filter((o) => ["armature", "armature_bone", "locator", "null_object"].includes(o.type)).map((o) => [o.type, o.name, o.uuid, o.parent?.uuid, o.origin, o.position]));
-      const aspects = { elements: [...Outliner.elements], outliner: true };
-      return change2(aspects, "Build rig", () => {
-        const results = [];
-        for (const [i, s] of items.entries()) {
-          if (!Object.hasOwn(types, s.type)) throw Error(`items[${i}].type \u53EF\u9009 armature\u3001bone\u3001locator\u3001ik`);
-          if (["armature", "bone"].includes(s.type) && !Format.armature_rig) throw Error(`items[${i}].type=${s.type} \u9700\u8981\u652F\u6301\u9AA8\u67B6\u7684\u5DE5\u7A0B\u683C\u5F0F`);
-          const Type = types[s.type]();
-          const o = s.id ? lookup(s.id, `items[${i}].id`) : new Type();
-          if (!(o instanceof Type)) throw Error(`items[${i}].id\u300C${s.id}\u300D\u4E0E type=${s.type} \u7C7B\u578B\u4E0D\u7B26`);
-          if (o.locked) throw Error(`items[${i}] \u7684\u9AA8\u67B6\u5BF9\u8C61\u300C${o.name}\u300D\u5DF2\u9501\u5B9A\uFF0C\u89E3\u9501\u540E\u91CD\u8BD5`);
-          const data = {};
-          for (const k of ["origin", "position", "rotation", "name", "length", "width", "connected", "lock_ik_target_rotation"]) if (s[k] !== void 0) data[k] = s[k];
-          for (const k of ["target", "source", "pole"]) if (s[k] !== void 0) data["ik_" + k] = s[k] ? lookup(s[k], `items[${i}].${k}`).uuid : "";
-          o.extend(data);
-          if (s.parent) o.addTo(lookup(s.parent, `items[${i}].parent`));
-          if (!s.id) {
-            aspects.elements.push(o);
-            o.init();
-          }
-          results.push([o.name, o.uuid]);
-        }
-        for (const [i, x] of bind.entries()) find2(Mesh.all, x.mesh, `bind[${i}].mesh`).addTo(lookup(x.armature, `bind[${i}].armature`));
-        return info2(results);
-      });
-    });
+    add3("rig", rigHelp, editRig);
     add3("weights", "\u67E5 mesh \u6743\u91CD\uFF1B\u5199\u5165 items:[{bone,vertices:{\u9876\u70B9\u952E:\u6743\u91CD},clear?}]\uFF0Cclear \u5148\u6E05\u96F6\u3002", ({ mesh, items }) => {
       const m = find2(Mesh.all, mesh, "mesh"), keys = Object.keys(m.vertices);
       const bones = Outliner.elements.filter((e) => typeof e.getVertexWeight === "function" && e.getArmature() === m.parent);
@@ -5122,7 +8361,7 @@ ${r.name} \xB7 ${r.count}/${r.maxCubes} \u76D2\uFF0C`;
       updateSelection();
       return info2([keys.size, edges2.length, faces.length]);
     }, true);
-    add3("topology", "\u7F51\u683C id\uFF0Cfaces \u9ED8\u8BA4\u5168\u90E8\u3002op:delete\u3001extrude(offset)\u3001subdivide\u3001flip\u3001add(polygons)\u3001merge(vertices)\u3001uv(axes)\u3001rotate_uv(degrees)\u3002", ({ id, op, faces, offset = [0, 1, 0], polygons, vertices, axes: axes3 = [0, 1], degrees = 90 }) => {
+    add3("topology", "\u7F51\u683C id\uFF0Cfaces \u9ED8\u8BA4\u5168\u90E8\u3002op:delete\u3001extrude(offset)\u3001subdivide\u3001flip\u3001add(polygons)\u3001merge(vertices)\u3001uv(axes)\u3001rotate_uv(degrees)\u3002", ({ id, op, faces, offset = [0, 1, 0], polygons, vertices, axes: axes5 = [0, 1], degrees = 90 }) => {
       const m = find2(Mesh.all, id, "id"), chosen = faces ?? Object.keys(m.faces);
       if (m.locked) throw Error(`\u7F51\u683C id\u300C${id}\u300D\u5DF2\u9501\u5B9A\uFF0C\u89E3\u9501\u540E\u91CD\u8BD5`);
       if (!Array.isArray(chosen)) throw Error("faces \u9700\u4F20\u9762\u952E\u6570\u7EC4\uFF0C\u7701\u7565\u8868\u793A\u5168\u90E8\u9762");
@@ -5171,7 +8410,7 @@ ${r.name} \xB7 ${r.count}/${r.maxCubes} \u76D2\uFF0C`;
             continue;
           }
           if (op === "uv") {
-            for (const v of vs) f.uv[v] = axes3.map((i) => m.vertices[v][i]);
+            for (const v of vs) f.uv[v] = axes5.map((i) => m.vertices[v][i]);
             continue;
           }
           if (op === "rotate_uv") {
@@ -5250,7 +8489,7 @@ ${r.name} \xB7 ${r.count}/${r.maxCubes} \u76D2\uFF0C`;
   }
   function splitBox(c, cuts = {}, grid) {
     if (grid !== void 0 && (!Number.isFinite(grid) || grid <= 0)) throw Error("grid \u987B\u4E3A\u5927\u4E8E 0 \u7684\u6709\u9650\u6570\u503C");
-    const axes3 = ["x", "y", "z"].map((axis, i) => {
+    const axes5 = ["x", "y", "z"].map((axis, i) => {
       const start = c.from[i], end = c.to[i], p = cuts[axis]?.slice() ?? [];
       if (!(end > start)) throw Error(`${c.name ?? "\u65B9\u76D2"} \u7684 ${axis} \u8F74\u539A\u5EA6\u987B\u4E3A\u6B63\uFF0C\u5373 to[${i}] > from[${i}]`);
       if (grid) {
@@ -5260,11 +8499,11 @@ ${r.name} \xB7 ${r.count}/${r.maxCubes} \u76D2\uFF0C`;
       }
       return [start, ...new Set(p.filter((v) => Number.isFinite(v) && v > start && v < end).sort((a, b) => a - b)), end];
     });
-    if (axes3.reduce((n, a) => n * (a.length - 1), 1) > 2048) throw Error("\u5355\u4E2A\u65B9\u76D2\u6700\u591A\u5207\u6210 2048 \u5757\uFF0C\u8BF7\u51CF\u5C11 cuts \u5207\u70B9\u6216\u589E\u5927 grid");
+    if (axes5.reduce((n, a) => n * (a.length - 1), 1) > 2048) throw Error("\u5355\u4E2A\u65B9\u76D2\u6700\u591A\u5207\u6210 2048 \u5757\uFF0C\u8BF7\u51CF\u5C11 cuts \u5207\u70B9\u6216\u589E\u5927 grid");
     const basis = { north: [-1, -2, -3], south: [1, -2, 3], west: [3, -2, -1], east: [-3, -2, 1], up: [1, 3, 2], down: [1, -3, -2] };
     const result = [];
-    for (const x of axes3[0].slice(1)) for (const y of axes3[1].slice(1)) for (const z of axes3[2].slice(1)) {
-      const to = [x, y, z], from = to.map((v, i) => axes3[i][axes3[i].indexOf(v) - 1]), faces = {};
+    for (const x of axes5[0].slice(1)) for (const y of axes5[1].slice(1)) for (const z of axes5[2].slice(1)) {
+      const to = [x, y, z], from = to.map((v, i) => axes5[i][axes5[i].indexOf(v) - 1]), faces = {};
       for (const [k, face2] of Object.entries(c.faces)) {
         let [u, v, n] = basis[k];
         for (let r = 0; r < (face2.rotation ?? 0); r += 90) [u, v] = [v, -u];
@@ -5400,15 +8639,15 @@ ${r.name} \xB7 ${r.count}/${r.maxCubes} \u76D2\uFF0C`;
       if (!id) return info2(page(Object.entries(BarItems).filter(([, a]) => kind(a)).map(([key, a]) => [key, compact(a.name), kind(a), enabled(a)]), args));
       const item = Object.hasOwn(BarItems, id) && BarItems[id], type = item && kind(item);
       if (!type || !enabled(item)) throw Error(`\u5DE5\u5177\u680F\u63A7\u4EF6 id=${id} \u4E0D\u53EF\u7528\uFF0C\u7701\u7565 id \u53EF\u67E5\u770B\u63A7\u4EF6\u53CA\u542F\u7528\u72B6\u6001`);
-      const options = type === "BarSelect" ? Object.keys(item.options).filter((k) => enabled(item.options[k])) : void 0;
+      const options2 = type === "BarSelect" ? Object.keys(item.options).filter((k) => enabled(item.options[k])) : void 0;
       const read = () => type === "Toggle" ? item.value : item.get();
       if (value !== void 0) {
         const event = new MouseEvent("click");
         if (type === "Toggle") {
           if (typeof value !== "boolean") throw Error(`\u5F00\u5173 ${id} \u7684 value \u9700\u4E3A true \u6216 false`);
           if (item.value !== value) item.trigger(event);
-        } else if (options) {
-          if (!options.includes(value)) throw Error(`${id} \u7684 value \u4E0D\u5728\u53EF\u7528\u9009\u9879\u4E2D\uFF0C\u4EC5\u4F20 id \u53EF\u67E5\u770B options`);
+        } else if (options2) {
+          if (!options2.includes(value)) throw Error(`${id} \u7684 value \u4E0D\u5728\u53EF\u7528\u9009\u9879\u4E2D\uFF0C\u4EC5\u4F20 id \u53EF\u67E5\u770B options`);
           item.change(value, event);
         } else {
           const before = Number(read());
@@ -5424,7 +8663,7 @@ ${r.name} \xB7 ${r.count}/${r.maxCubes} \u76D2\uFF0C`;
         }
         await settle();
       }
-      return info2({ id, type, value: read(), options, min: item.settings?.min, max: item.settings?.max });
+      return info2({ id, type, value: read(), options: options2, min: item.settings?.min, max: item.settings?.max });
     }, true);
     add3("scan", `\u626B\u63CF\u53EF\u89C1\u63A7\u4EF6\uFF0C\u6392\u9664\u5BC6\u7801\u6846\u548C\u6587\u4EF6\u6846\u3002\u7528 CSS \u9009\u62E9\u5668 root \u9650\u5B9A\u8303\u56F4\u3001selector \u6307\u5B9A\u63A7\u4EF6\u3002${paging}\u8FD4\u56DE token \u548C [index,\u6807\u7B7E,id,\u540D\u79F0,x,y,\u5BBD,\u9AD8,\u7981\u7528]\uFF0C\u4F9B ui \u5B9A\u4F4D\u3002`, (args, owner) => info2(scan(args, owner)), true);
     add3("ui", "\u7528\u6700\u65B0 scan \u7684 token \u548C index\u3001\u552F\u4E00 CSS selector \u6216\u7A97\u53E3\u5750\u6807 x\u3001y \u5B9A\u4F4D\u3002op \u9ED8\u8BA4 click\uFF0C\u53EF\u9009 read\u3001double\u3001right\u3001hover\u3001focus\u3001blur\u3001set\uFF08value\uFF09\u3001key\uFF08key\u3001code\uFF09\u3001scroll/wheel\uFF08dx\u3001dy \u9ED8\u8BA4 0\uFF09\u3001drag\uFF08to:[x,y]\uFF0Csteps \u9ED8\u8BA4 8\uFF0C\u6574\u6570 1\u201380\uFF09\u3002\u4FEE\u9970\u952E ctrl\u3001shift\u3001alt\u3001meta\u3002", async (args, owner) => info2(await interact(args, owner)), true);
@@ -5456,19 +8695,19 @@ ${r.name} \xB7 ${r.count}/${r.maxCubes} \u76D2\uFF0C`;
         return info2({ cancelled: dialog.id });
       }
       const form = dialog.form_config ?? dialog.form?.config ?? {};
-      const fields = Object.entries(form).filter(([, f]) => f && typeof f === "object").map(([k, f]) => [k, f.type ?? "text", compact(f.label), Object.keys(f.options ?? {})]);
+      const fields2 = Object.entries(form).filter(([, f]) => f && typeof f === "object").map(([k, f]) => [k, f.type ?? "text", compact(f.label), Object.keys(f.options ?? {})]);
       if (values) {
         dialog.setFormValues(values);
         await settle();
       }
       const result = { ...dialog.getFormResult?.() };
-      for (const [key, type] of fields) if (type === "password" || type === "file") delete result[key];
+      for (const [key, type] of fields2) if (type === "password" || type === "file") delete result[key];
       if (confirm) {
         if (topDialog() !== dialog) throw Error("\u5BF9\u8BDD\u6846\u5DF2\u5207\u6362\uFF0C\u672A\u63D0\u4EA4\uFF1B\u5355\u4F20 details:true \u6838\u5BF9\u5F53\u524D id");
         dialog.confirm();
         await settle();
       }
-      return info2(details ? { id: dialog.id, fields, values: result, active: topDialog()?.id } : result);
+      return info2(details ? { id: dialog.id, fields: fields2, values: result, active: topDialog()?.id } : result);
     }, true);
   }
 
@@ -5479,7 +8718,7 @@ ${r.name} \xB7 ${r.count}/${r.maxCubes} \u76D2\uFF0C`;
     if (matches.length > 1) throw Error(`${field}=${id} \u5339\u914D\u591A\u4E2A\u5BF9\u8C61\uFF0C\u8BF7\u6539\u7528 UUID`);
     return matches[0];
   }
-  function change(aspects, label3, fn) {
+  function change(aspects, label3, fn, revert) {
     if (Undo.current_save) throw Error("\u8BF7\u5148\u5B8C\u6210\u6216\u53D6\u6D88\u5F53\u524D\u7F16\u8F91");
     Undo.initEdit(aspects);
     try {
@@ -5488,7 +8727,7 @@ ${r.name} \xB7 ${r.count}/${r.maxCubes} \u76D2\uFF0C`;
       Canvas.updateAll();
       return value;
     } catch (e) {
-      if (Undo.current_save) Undo.cancelEdit();
+      if (Undo.current_save) Undo.cancelEdit(revert);
       throw e;
     }
   }
@@ -5504,6 +8743,21 @@ ${r.name} \xB7 ${r.count}/${r.maxCubes} \u76D2\uFF0C`;
   add2("edit", editHelp, edit);
   add2("curve", curveHelp, curve);
   add2("motion", motionHelp, motion);
+  add2("constraint", constraintHelp, changeConstraints);
+  for (const [name, help] of Object.entries(mappingHelp)) add2(name, help, ({ op, ...input }) => {
+    if (op === "show") return { text: mappingInfo(resolveMapping(), name === "third_person") };
+    if (op === "code") return { text: mappingCode(resolveMapping(), input), code: true };
+    if (op === "preview") {
+      const third = name === "third_person";
+      const { adjust, matrices, ...options2 } = input;
+      for (const key of Object.keys(options2)) if (![third ? "firstPerson" : "thirdPerson", "animation_id", "times", "views", "width", "height", "columns", "background", "rig"].includes(key)) throw Error(`\u8BD5\u6446\u672A\u77E5\u5B57\u6BB5 ${key}\uFF0C\u6821\u51C6\u53C2\u6570\u653E\u5165 adjust`);
+      if (matrices !== void 0 && typeof matrices !== "boolean") throw Error("matrices \u9700\u4E3A\u5E03\u5C14\u503C");
+      if (matrices && !third) throw Error("\u8981\u6838\u5BF9\u73A9\u5BB6\u5C42\u77E9\u9635\uFF0C\u8BF7\u7528 third_person \u7684 preview");
+      if (matrices && options2.times?.length > 3) throw Error("\u77E9\u9635\u5BF9\u7167\u6BCF\u6B21\u6700\u591A 3 \u4E2A\u65F6\u95F4\u70B9");
+      return render({ ...options2, [third ? "thirdPerson" : "firstPerson"]: true, [third ? "thirdAdjust" : "firstAdjust"]: adjust, matrices });
+    }
+    return changeMapping(op, input, name === "third_person");
+  });
   add2("render", renderHelp, render);
   add2("audit", auditHelp, audit);
   add2("close_draft", "\u5173\u95ED\u5E76\u4E22\u5F03\u81EA\u5DF1\u521B\u5EFA\u4E14\u72EC\u5360\u7684\u672A\u4FDD\u5B58\u8349\u7A3F\u3002\u5355\u72EC\u8C03\u7528\uFF0Cname \u586B\u5B8C\u6574\u5DE5\u7A0B\u540D\uFF0Cconfirm \u586B\u5DE5\u7A0B UUID\u3002", () => {
@@ -5585,21 +8839,26 @@ ${code}
   add2("objects", "\u6279\u91CF\u4FEE\u6539\u5143\u7D20\u6216\u7EC4\u3002items \u6BCF\u9879\u542B id\uFF08\u552F\u4E00\u540D\u79F0\u6216 UUID\uFF09\uFF0C\u53EF\u6539 name\u3001parent\uFF08\u7EC4\u540D\u3001UUID \u6216 root\uFF09\u3001rotation:[x,y,z]\uFF08\u5EA6\uFF09\u3001origin:[x,y,z]\u3001visibility\uFF08\u5E03\u5C14\uFF09\u3002duplicate:true \u5148\u590D\u5236\u518D\u6539\u526F\u672C\uFF0Cremove:true \u76F4\u63A5\u5220\u9664\u539F\u5BF9\u8C61\u3002", ({ items }) => {
     const objects = items.map((x, i) => find([...Outliner.elements, ...Group.all], x.id, `items[${i}].id`));
     const aspects = { outliner: true, elements: [...Outliner.elements], groups: [...Group.all] };
-    return change(aspects, "Batch objects", () => info(items.map((s, i) => {
-      let o = objects[i];
-      if (o.locked) throw Error(`items[${i}].id \u5BF9\u5E94\u7684\u5BF9\u8C61 ${o.name} \u5DF2\u9501\u5B9A\uFF0C\u8BF7\u5148\u89E3\u9501`);
-      if (s.remove) {
-        o.remove();
+    return change(aspects, "Batch objects", () => {
+      const verifyIK = items.some((s) => s.parent || s.remove || s.duplicate) && watchIK();
+      const ids = items.map((s, i) => {
+        let o = objects[i];
+        if (o.locked) throw Error(`items[${i}].id \u5BF9\u5E94\u7684\u5BF9\u8C61 ${o.name} \u5DF2\u9501\u5B9A\uFF0C\u8BF7\u5148\u89E3\u9501`);
+        if (s.remove) {
+          o.remove();
+          return o.uuid;
+        }
+        if (s.duplicate) {
+          o = o.duplicate();
+          (o instanceof Group ? aspects.groups : aspects.elements).push(o);
+        }
+        if (s.parent) o.addTo(s.parent === "root" ? "root" : find(Group.all, s.parent, `items[${i}].parent`));
+        for (const key of ["name", "origin", "rotation", "visibility"]) if (s[key] !== void 0) o[key] = s[key];
         return o.uuid;
-      }
-      if (s.duplicate) {
-        o = o.duplicate();
-        (o instanceof Group ? aspects.groups : aspects.elements).push(o);
-      }
-      if (s.parent) o.addTo(s.parent === "root" ? "root" : find(Group.all, s.parent, `items[${i}].parent`));
-      for (const key of ["name", "origin", "rotation", "visibility"]) if (s[key] !== void 0) o[key] = s[key];
-      return o.uuid;
-    })));
+      });
+      if (verifyIK) verifyIK();
+      return info(ids);
+    }, true);
   });
   add2("history", "\u67E5\u770B\u64A4\u9500\u4F4D\u7F6E\u548C\u6700\u8FD1 10 \u6761\u8BB0\u5F55\u3002action \u7528 undo \u64A4\u9500\u6216 redo \u91CD\u505A\uFF0Csteps \u4E3A 1\u2013100 \u7684\u6574\u6570\uFF08\u9ED8\u8BA4 1\uFF09\u3002", ({ action, steps = 1 }) => {
     if (action) {
@@ -5706,9 +8965,9 @@ ${code}
       return info(id);
     });
   });
-  add2("codec", "\u6309\u5BFC\u51FA\u5668 id \u7F16\u8BD1\u5E76\u8FD4\u56DE\u6587\u672C\uFF0Coptions \u9ED8\u8BA4\u4E3A {}\u3002\u5728 bb_call \u9876\u5C42\u4F20 raw:true \u53EF\u53D6\u5B8C\u6574\u6587\u672C\u3002", ({ id, options }) => {
+  add2("codec", "\u6309\u5BFC\u51FA\u5668 id \u7F16\u8BD1\u5E76\u8FD4\u56DE\u6587\u672C\uFF0Coptions \u9ED8\u8BA4\u4E3A {}\u3002\u5728 bb_call \u9876\u5C42\u4F20 raw:true \u53EF\u53D6\u5B8C\u6574\u6587\u672C\u3002", ({ id, options: options2 }) => {
     if (!Object.hasOwn(Codecs, id) || !Codecs[id].compile) throw Error(`\u5BFC\u51FA\u5668 id=${id} \u4E0D\u53EF\u7528\uFF0C\u7528 bb_inspect(section="codecs") \u67E5\u770B\u53EF\u7528 ID`);
-    const data = Codecs[id].compile(options ?? {});
+    const data = Codecs[id].compile(options2 ?? {});
     return typeof data === "string" ? { text: data } : info(data);
   });
   var instanceId = crypto.randomUUID();
@@ -5792,7 +9051,7 @@ ${code}
     if (kind === "resource") return resources[name]();
     if (ops[name].shared && !shared) throw Error(`${name} \u6D89\u53CA\u5171\u4EAB\u7F16\u8F91\u5668\uFF0C\u4EC5\u5728\u83B7\u6388\u6743\u72EC\u5360\u65F6\u4F20 shared:true`);
     const out = await ops[name].run(args, owner, shared);
-    if (!raw && name !== "curve" && out.text.length > 3200) out.text = out.text.slice(0, 3200) + "\u2026 \u8BFB\u53D6\u5B8C\u6574\u5185\u5BB9\u4F20 raw:true";
+    if (!raw && name !== "curve" && !Object.hasOwn(mappingHelp, name) && out.text.length > 3200) out.text = out.text.slice(0, 3200) + "\u2026 \u8BFB\u53D6\u5B8C\u6574\u5185\u5BB9\u4F20 raw:true";
     return out;
   }
   add2("batch", "\u6309\u987A\u5E8F\u6267\u884C steps:[{name,args},\u2026]\uFF0C\u4E0D\u53EF\u5D4C\u5957 batch\u3002\u5171\u4EAB\u64CD\u4F5C\u9700\u5728\u9876\u5C42\u4F20 shared:true\u3002\u51FA\u9519\u5373\u505C\uFF0C\u5DF2\u5B8C\u6210\u7684\u4FEE\u6539\u4FDD\u7559\uFF0C\u5206\u522B\u64A4\u9500\u3002\u6BCF\u6B65\u4EC5\u8FD4\u56DE\u524D 180 \u4E2A\u5B57\u7B26\uFF0C\u56FE\u7247\u548C\u5B8C\u6574\u7ED3\u679C\u9700\u5355\u72EC\u8C03\u7528\u3002\u9ED8\u8BA4\u9644\u6279\u6B21\u9884\u89C8\uFF0Cpreview:false \u5173\u95ED\u3002", async ({ steps, preview = true }, owner, shared) => {
@@ -5804,12 +9063,18 @@ ${code}
     });
     const lines = [];
     let failure;
+    let firstPersonPreview, rigPreview;
     const project = Project;
     for (const s of steps) {
       try {
         if (Project !== project) throw Error("\u5DE5\u7A0B\u5DF2\u5207\u6362\uFF0C\u8BF7\u5148\u7528 bb_list \u6838\u5BF9\u76EE\u6807\u5DE5\u7A0B");
         const r = await call({ name: s.name, args: s.args, shared }, owner);
         if (r.error) throw Error(r.text);
+        if (Object.hasOwn(mappingHelp, s.name) && s.args?.op === "clear") firstPersonPreview = void 0;
+        else if (r.firstPersonPreview || r.rigPreview) {
+          firstPersonPreview = r.firstPersonPreview;
+          rigPreview = r.rigPreview;
+        }
         lines.push(`${s.name} ${r.text.slice(0, 180)}`);
       } catch (e) {
         failure = `\u7B2C ${lines.length + 1} \u6B65 ${s.name} \u4E2D\u6B62\uFF1A${e.message}${lines.length ? `\uFF08\u524D ${lines.length} \u6B65\u5DF2\u5B8C\u6210\uFF09` : ""}`;
@@ -5817,7 +9082,9 @@ ${code}
       }
     }
     const out = { text: [failure ?? `\u5B8C\u6210 ${lines.length} \u6B65`, ...lines].join("\n"), error: !!failure, partial: !!failure };
-    if (preview && Project === project && Project.elements.length) try {
+    if (preview && Project === project && firstPersonPreview && !failure) out.firstPersonPreview = firstPersonPreview;
+    else if (preview && Project === project && rigPreview && !failure) out.rigPreview = rigPreview;
+    else if (preview && Project === project && Project.elements.length) try {
       out.image = (await render()).image;
     } catch (e) {
       out.text += "\n" + e.message;
@@ -5839,6 +9106,10 @@ ${code}
   var server;
   var stopWatching;
   var releaseWindow;
+  var removeFirstPerson;
+  var removeRigView;
+  var removeConstraints;
+  var removeRigAnimation;
   var clients = /* @__PURE__ */ new Set();
   BBPlugin.register("blockbench_new", {
     title: "Blockbench-new",
@@ -5849,6 +9120,12 @@ ${code}
     icon: "view_in_ar",
     description: "\u672C\u673A\u591A\u667A\u80FD\u4F53\u5EFA\u6A21\u3001\u79BB\u5C4F\u52A8\u753B\u62FC\u56FE\u4E0E\u91CD\u9762\u68C0\u67E5\u3002",
     onload() {
+      removeFirstPerson = installFirstPerson();
+      if (typeof Blockbench.on === "function" && typeof Property !== "undefined") {
+        removeConstraints = installConstraints();
+        removeRigAnimation = installRigAnimation();
+        removeRigView = installRigView();
+      }
       const fs = requireNativeModule("fs");
       const net = requireNativeModule("net");
       const { env } = requireNativeModule("process");
@@ -5938,6 +9215,10 @@ ${code}
       }).catch(fail);
     },
     onunload() {
+      removeRigView?.();
+      removeRigAnimation?.();
+      removeConstraints?.();
+      removeFirstPerson?.();
       stopWatching?.();
       releaseWindow?.();
       server?.close();

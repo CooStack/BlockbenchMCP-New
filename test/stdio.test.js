@@ -8,6 +8,79 @@ import { join } from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { endpointFile, stateDir } from '../core/protocol.js'
+import { awaitReceipt } from '../scripts/await-receipt.js'
+
+test('断线后实测脚本仅查询原请求：长代码、图片、工程状态与失败回执可恢复', async t => {
+  const root = fs.mkdtempSync(join(os.tmpdir(),'bb-receipt-'))
+  const env = {USERPROFILE:root, HOME:root, BLOCKBENCH_MCP_NO_AUTOSTART:'1'}
+  const dir = stateDir(env)
+  fs.mkdirSync(dir)
+  const received = new Map()
+  const longText = '完整结果'.repeat(1000)
+  const image = fs.readFileSync('preview.png','base64')
+  const server = net.createServer(socket=>{
+    let data=''
+    socket.setEncoding('utf8')
+    socket.on('data',chunk=>{
+      data+=chunk
+      if(!data.endsWith('\n')) return
+      const {request:{id,op}} = JSON.parse(data)
+      received.set(id,(received.get(id)??0)+1)
+      if(received.get(id)===1) return socket.end()
+      const result = op==='create' ? {text:'已打开',opened:true,image} : op==='call' ? {text:longText,code:true} : {text:'失败详情',error:true}
+      socket.end(JSON.stringify({...result,project:'test',revision:'1'}))
+    })
+  })
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
+  fs.writeFileSync(join(dir,endpointFile),JSON.stringify({port:server.address().port,token:'fixture'}))
+  let client
+  t.after(async()=>{await client?.close();server.close()})
+  async function connect(){
+    client=new Client({name:'queue-test',version:'1'})
+    await client.connect(new StdioClientTransport({command:process.execPath,args:['mcp.js','--root',root,'--owner','offline'],env}))
+  }
+  await connect()
+  const calls=[]
+  const call=(name,args)=>{calls.push(name);return client.callTool({name,arguments:args})}
+  const run=(name,args)=>awaitReceipt(call,name,args,{intervalMs:100,timeoutMs:10000})
+  const created=await run('bb_create',{name:'fixture'})
+  assert.equal(created.structuredContent.open,true)
+  assert.equal(created.structuredContent.preview,true)
+  assert.equal(created.content[1].data,image)
+  const code=await run('bb_call',{name:'third_person',args:{op:'code'}})
+  assert.equal(code.content[0].text,`${longText}\n// project=test revision=1`)
+  const failed=await run('bb_inspect',{})
+  assert.equal(failed.isError,true)
+  assert.match(failed.content[0].text,/失败详情/)
+  assert.deepEqual(calls.filter(n=>n!=='bb_status'),['bb_create','bb_call','bb_inspect'])
+  assert.deepEqual([...received.values()],[2,2,2])
+  await client.close()
+  await connect()
+  const [createId,codeId]=received.keys()
+  assert.deepEqual(await call('bb_status',{id:createId}),created)
+  assert.deepEqual(await call('bb_status',{id:codeId}),code)
+  assert.deepEqual([...received.values()],[2,2,2])
+  // 仅在本测试创建的临时目录内模拟缓存损坏；版本和提交摘要仍可读取。
+  const agents=join(dir,'agents')
+  const owners=fs.readdirSync(agents)
+  assert.equal(owners.length,1)
+  fs.writeFileSync(join(agents,owners[0],'results.json'),'{')
+  const fallback=await call('bb_status',{id:createId})
+  assert.equal(fallback.structuredContent.open,true)
+  assert.equal(fallback.structuredContent.preview,false)
+  assert.match(fallback.content[0].text,/仅保留摘要.*bb_render\D+project=test revision=1/)
+  assert.deepEqual([...received.values()],[2,2,2])
+  const next=await run('bb_create',{name:'another'})
+  assert.equal(next.content[1].data,image)
+  assert.deepEqual([...received.values()],[2,2,2,2])
+})
+
+test('实测脚本等待超时给出原 id，不重放写入',async()=>{
+  let calls=0
+  const mock=async()=>{calls++;return {structuredContent:{queued:true,id:'pending-1'}}}
+  await assert.rejects(awaitReceipt(mock,'bb_edit',{},{timeoutMs:0}),/bb_status id=pending-1/)
+  assert.equal(calls,1)
+})
 
 test('stdio 首次直接编辑自动创建标签，拒绝越界路径和覆盖，导出只返回摘要', async t => {
   const root = fs.mkdtempSync(join(os.tmpdir(),'bbnew-'))
@@ -26,7 +99,8 @@ test('stdio 首次直接编辑自动创建标签，拒绝越界路径和覆盖�
       if(request.op==='create')assert.equal(request.args.plan.cubes.length,2)
       else if (!['catalog','load','list'].includes(request.op)) assert.equal(request.args.project,'test-project')
       const image=request.op==='create'?fs.readFileSync('preview.png','base64'):undefined
-      socket.end(JSON.stringify({project:'test-project',revision:'1',text:'成功',image,file:'{"name":"fixture"}'}))
+      const code = ['first_person','third_person'].includes(request.args.name) && request.args.args?.op==='code'
+      socket.end(JSON.stringify({project:'test-project',revision:'1',text:code?'class Example {}':'成功',code,image,file:'{"name":"fixture"}'}))
     })
   })
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
@@ -37,6 +111,11 @@ test('stdio 首次直接编辑自动创建标签，拒绝越界路径和覆盖�
   const call=(name,args)=>client.callTool({name,arguments:args})
   const initial=(await client.listTools()).tools
   const guidance=client.getInstructions()
+  assert.match(guidance,/灰模.*父子骨链.*轴心.*落点.*bb_call.*controller.*position.*自由摆动用 FK/)
+  assert.match(guidance,/约束优先.*bb_catalog\(name="constraint"\).*bb_call.*复制轴只给驱动端打键.*bb_catalog\(name="rig"\).*IK.*bb_render\(rig:true\).*导出游戏 animations 时自动烘焙/)
+  assert.equal(initial.find(t=>t.name==='bb_render').inputSchema.properties.rig.anyOf[0].type,'boolean')
+  assert.match(initial.find(t=>t.name==='bb_motion').inputSchema.properties.tracks.description,/controller.*position/)
+  assert.match(guidance,/bb_catalog\(name="third_person"\).*code.*玩家层/)
   assert.match(guidance,/bb_catalog\(name="curve"\)/)
   assert.match(guidance,/op:"fit" 只读试算/)
   assert.match(initial.find(t=>t.name==='bb_create').inputSchema.properties.plan.description,/curves/)
@@ -46,10 +125,11 @@ test('stdio 首次直接编辑自动创建标签，拒绝越界路径和覆盖�
   assert.match(editFields.modify.description,/uuid.*name/)
   assert.match(initial.find(t=>t.name==='bb_motion').inputSchema.properties.tracks.description,/keyframes/)
   const help=initial.find(t=>t.name==='bb_help')
-  assert.deepEqual(help.inputSchema.properties.topic.enum,['edit','motion','render','audit'])
+  assert.deepEqual(help.inputSchema.properties.topic.enum,['edit','motion','render','audit','first_person','third_person'])
   for (const topic of help.inputSchema.properties.topic.enum) {
     const r=await call('bb_help',{topic})
     if(topic==='edit') assert.match(r.content[0].text,/bb_catalog\(name="curve"\)/)
+    if(topic==='third_person') assert.match(r.content[0].text,/installThirdPerson\(modBus\)/)
     assert.equal(r.isError,false)
     assert.ok(r.content[0].text.length>40)
   }
@@ -76,6 +156,12 @@ test('stdio 首次直接编辑自动创建标签，拒绝越界路径和覆盖�
   await invalid('bb_inspect',{section:'bones'},/bb_inspect\.section.*groups.*elements/)
   await invalid('bb_inspect',{offset:-1},/bb_inspect\.offset.*>= 0/)
   await invalid('bb_render',{width:1},/bb_render\.width.*128.*1024.*整数/)
+  const rotation = {channel:'rotation',keyframes:[{time:0,value:0}]}
+  const badTrack = (fields,expected) => invalid('bb_motion',{revision:'1',name:'bad',tracks:[{...rotation,bone:'base'},{...rotation,...fields}]},expected)
+  await badTrack({controller:'grip'},/tracks\[1\].channel.*仅支持 position/)
+  await badTrack({controller:'grip',bone:'arm'},/tracks\[1\].*二选一/)
+  await badTrack({},/tracks\[1\].*二选一/)
+  await badTrack({controller:5,channel:'position'},/tracks\[1\].controller.*字符串/)
   await invalid('bb_attach',{},/bb_attach\.project 必填/)
   assert.equal(requests.length,0)
   const draft=await call('bb_edit',{newProject:'fixture',format:'free',cubes:[{name:'base',from:[0,0,0],to:[1,1,1]},{name:'top',from:[0,1,0],to:[1,2,1]}]})
@@ -140,4 +226,24 @@ test('stdio 首次直接编辑自动创建标签，拒绝越界路径和覆盖�
   assert.doesNotMatch(out.content[0].text,/fixture/)
   assert.equal(JSON.parse(fs.readFileSync(join(root,args.path))).name,'fixture')
   await invalid('bb_export',args,/文件已存在.*test\.bbmodel/)
+  const java = {path:'MappedItemRenderer.java',codec:'first_person_java'}
+  await invalid('bb_export',{...java,path:'wrong.java'},/MappedItemRenderer/)
+  await invalid('bb_export',{...java,path:'../MappedItemRenderer.java'},/工作区/)
+  assert.equal((await call('bb_export',java)).isError,false)
+  await invalid('bb_export',java,/文件已存在/)
+  assert.equal((await call('bb_call',{name:'first_person',args:{op:'show'}})).isError,false)
+  const generated=await call('bb_call',{name:'first_person',args:{op:'code'}})
+  assert.equal(generated.content[0].text,'class Example {}\n// project=test-project revision=1')
+  const third={...java,codec:'third_person_java'}
+  await invalid('bb_export',{...third,path:'wrong.java'},/third_person_java.*MappedItemRenderer/)
+  await invalid('bb_export',third,/文件已存在/)
+  fs.mkdirSync(join(root,'client'))
+  assert.equal((await call('bb_export',{...third,path:'client/MappedItemRenderer.java'})).isError,false)
+  assert.equal((await call('bb_call',{name:'third_person',args:{op:'code'}})).content[0].text,generated.content[0].text)
+  assert.equal((await call('bb_render',{firstPerson:true})).isError,false)
+  assert.equal(requests.at(-1).args.firstPerson,true)
+  assert.equal((await call('bb_render',{thirdPerson:true})).isError,false)
+  assert.equal(requests.at(-1).args.thirdPerson,true)
+  assert.equal((await call('bb_render',{rig:true})).isError,false)
+  assert.equal(requests.at(-1).args.rig,true)
 })

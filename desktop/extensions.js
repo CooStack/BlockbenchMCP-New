@@ -1,3 +1,5 @@
+import {editRig, rigHelp} from './rig.js'
+
 export function registerExtensions({add,change,find,info}) {
   async function decode(data){
     const image=new Image()
@@ -183,33 +185,7 @@ export function registerExtensions({add,change,find,info}) {
     const data={format_version:'1.10.0',particle_effect:{description:{identifier,basic_render_parameters:{material:'particles_alpha',texture:'textures/particle/particles'}},components:definitions}}
     return {text:JSON.stringify(data),file:JSON.stringify(data,null,2)}
   })
-  add('rig','骨架 items：type（armature/bone/locator/ik）、name、parent、origin 或 position；id 修改，IK 用 target/source/pole。bind:[{mesh,armature}]。',({items=[],bind=[]})=>{
-    const types={armature:()=>Armature,bone:()=>ArmatureBone,locator:()=>Locator,ik:()=>NullObject}
-    const nodes=()=>[...Outliner.elements,...Group.all]
-    const lookup=(id,field)=>find(nodes(),id,field)
-    if(!items.length&&!bind.length)return info(nodes().filter(o=>['armature','armature_bone','locator','null_object'].includes(o.type)).map(o=>[o.type,o.name,o.uuid,o.parent?.uuid,o.origin,o.position]))
-    const aspects={elements:[...Outliner.elements],outliner:true}
-    return change(aspects,'Build rig',()=>{
-      const results=[]
-      for(const [i,s] of items.entries()){
-        if(!Object.hasOwn(types,s.type))throw Error(`items[${i}].type 可选 armature、bone、locator、ik`)
-        if(['armature','bone'].includes(s.type)&&!Format.armature_rig)throw Error(`items[${i}].type=${s.type} 需要支持骨架的工程格式`)
-        const Type=types[s.type]()
-        const o=s.id?lookup(s.id,`items[${i}].id`):new Type()
-        if(!(o instanceof Type))throw Error(`items[${i}].id「${s.id}」与 type=${s.type} 类型不符`)
-        if(o.locked)throw Error(`items[${i}] 的骨架对象「${o.name}」已锁定，解锁后重试`)
-        const data={}
-        for(const k of ['origin','position','rotation','name','length','width','connected','lock_ik_target_rotation']) if(s[k]!==undefined)data[k]=s[k]
-        for(const k of ['target','source','pole'])if(s[k]!==undefined)data['ik_'+k]=s[k]?lookup(s[k],`items[${i}].${k}`).uuid:''
-        o.extend(data)
-        if(s.parent)o.addTo(lookup(s.parent,`items[${i}].parent`))
-        if(!s.id){aspects.elements.push(o);o.init()}
-        results.push([o.name,o.uuid])
-      }
-      for(const [i,x] of bind.entries())find(Mesh.all,x.mesh,`bind[${i}].mesh`).addTo(lookup(x.armature,`bind[${i}].armature`))
-      return info(results)
-    })
-  })
+  add('rig',rigHelp,editRig)
   add('weights','查 mesh 权重；写入 items:[{bone,vertices:{顶点键:权重},clear?}]，clear 先清零。',({mesh,items})=>{
     const m=find(Mesh.all,mesh,'mesh'),keys=Object.keys(m.vertices)
     const bones=Outliner.elements.filter(e=>typeof e.getVertexWeight==='function' && e.getArmature()===m.parent)

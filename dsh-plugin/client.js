@@ -12,7 +12,8 @@ window.__ModuleLoader__.load({
         unavailable: '无法连接 Blockbench，启动应用并启用 Blockbench-new 插件后刷新',
         closed: '工程已关闭，刷新列表可查看其他工程', forbidden: '查看和切换工程需要所有者权限',
         focusFailed: '切换失败，刷新列表后重新选择工程',
-        preview: '当前模型三视图', previewFailed: '三视图加载失败，点击「刷新」重新取图',
+        preview: '当前模型预览', modelView: '模型视图', firstPerson: '第一人称', thirdPerson: '第三人称',
+        previewFailed: '预览加载失败，点击「刷新」重新取图',
         elements: '个元素', hint: '点击工程切换 Blockbench 标签',
         hidden: 'Blockbench 窗口已隐藏，可继续后台编辑',
       },
@@ -22,7 +23,8 @@ window.__ModuleLoader__.load({
         unavailable: 'Cannot connect to Blockbench. Start the app, enable Blockbench-new, then refresh.',
         closed: 'This project has closed. Refresh the list.', forbidden: 'Only the owner can view and switch projects.',
         focusFailed: 'Could not switch projects. Refresh and try again.',
-        preview: 'Three views of the current model', previewFailed: 'Preview unavailable. Refresh to try again.',
+        preview: 'Current model preview', modelView: 'Model view', firstPerson: 'First person', thirdPerson: 'Third person',
+        previewFailed: 'Preview unavailable. Refresh to try again.',
         elements: 'elements', hint: 'Select a project to show its tab in Blockbench.',
         hidden: 'Blockbench is hidden. Editing can continue in the background.',
       },
@@ -39,7 +41,11 @@ window.__ModuleLoader__.load({
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(id, messages))
         const t = ctx.locale.bind(id)
-        const requestProject = (method, project) => ctx.connection.rpc.call('/api', id, { method, project })
+        const requestProject = (method, project, mode) => {
+          const payload = { method, ...(project ? { project } : {}) }
+          if (method === 'preview' && (mode === 'firstPerson' || mode === 'thirdPerson')) payload[mode] = true
+          return ctx.connection.rpc.call('/api', id, payload)
+        }
 
         function Projects() {
           const [snapshot, setSnapshot] = React.useState(null)
@@ -88,12 +94,20 @@ window.__ModuleLoader__.load({
           const projects = snapshot?.projects ?? []
           const current = projects.find(item => item.uuid === snapshot.current)
           const others = projects.filter(item => item !== current)
-          const previewKey = current?.count ? `${current.uuid}:${current.revision}:${current.count}:${refreshId}` : null
+          const mapped = current?.firstPerson === true
+          const [previewMode, setPreviewMode] = React.useState('modelView')
+          React.useEffect(() => {
+            if (!mapped) setPreviewMode('modelView')
+          }, [mapped])
+          const activePreviewMode = mapped ? previewMode : 'modelView'
+          const previewLabel = t(activePreviewMode === 'modelView' ? 'preview' : activePreviewMode)
+          const previewKey = (current?.count || activePreviewMode !== 'modelView')
+            ? `${current.uuid}:${current.revision}:${current.count}:${refreshId}:${activePreviewMode}` : null
           React.useEffect(() => {
             if (!previewKey) return
             let active = true
-            const finish = data => { if (active) setImage({ key: previewKey, project: current.uuid, data }) }
-            requestProject('preview', current.uuid)
+            const finish = data => { if (active) setImage({ key: previewKey, data }) }
+            requestProject('preview', current.uuid, activePreviewMode)
               .then(result => finish(result.ok ? result.value : null), () => finish(null))
             return () => { active = false }
           }, [previewKey])
@@ -117,6 +131,9 @@ window.__ModuleLoader__.load({
               .bb-mcp header button{padding:6px 12px}
               .bb-mcp button span{flex:1 1 120px;min-width:0;overflow-wrap:anywhere}
               .bb-mcp button:hover:enabled,.bb-mcp button:focus-visible{border-color:var(--dsw-alias-brand-primary)}
+              .bb-mcp-modes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:16px}
+              .bb-mcp-modes button{justify-content:center;text-align:center;white-space:normal;overflow-wrap:anywhere;margin:0;padding:8px 6px}
+              .bb-mcp-modes button[aria-pressed=true]{border-color:var(--dsw-alias-brand-primary);background:var(--dsw-alias-bg-layer-2)}
               .bb-mcp button:disabled{cursor:wait;opacity:.7}
               .bb-mcp small,.bb-mcp p{font-size:13px;color:var(--dsw-alias-label-secondary)}
               .bb-mcp [role=alert]{color:var(--dsw-alias-state-error-primary)}
@@ -130,9 +147,13 @@ window.__ModuleLoader__.load({
               projects.length > 0 && h('p', null, t('hint')),
               snapshot && !projects.length && h('p', null, t('empty')),
               current && h('h2', null, t('current')), current && row(current),
-              previewKey && image?.project === current.uuid && image.data && h('img', { src: `data:image/png;base64,${image.data}`, alt: t('preview') }),
-              previewKey && image?.key !== previewKey && h('progress', { 'aria-label': t('preview') }),
-              previewKey && image?.key === previewKey && !image.data && h('p', null, t('previewFailed')),
+              mapped && h('div', { className: 'bb-mcp-modes', role: 'group', 'aria-label': t('preview') },
+                ['modelView', 'firstPerson', 'thirdPerson'].map(mode => h('button', {
+                  key: mode, type: 'button', disabled: busy, 'aria-pressed': activePreviewMode === mode, onClick: () => setPreviewMode(mode),
+                }, t(mode)))),
+              previewKey && image?.key === previewKey && image.data && h('img', { src: `data:image/png;base64,${image.data}`, alt: previewLabel }),
+              previewKey && image?.key !== previewKey && h('progress', { 'aria-label': previewLabel }),
+              previewKey && image?.key === previewKey && !image.data && h('p', { role: 'status' }, t('previewFailed')),
               others.length > 0 && h('h2', null, t(current ? 'other' : 'open')), others.map(row)))
         }
 

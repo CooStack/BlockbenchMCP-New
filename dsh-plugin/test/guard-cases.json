@@ -1,0 +1,32 @@
+{
+  "allow": [
+    "data = Path('input.bbmodel').read_text()\nPath('report.txt').write_text(data)",
+    "open('report.txt','w').write(open('input.bbmodel').read())",
+    "fs.writeFileSync('stats.json', fs.readFileSync('input.bbmodel'))",
+    "Get-Item 'input.bbmodel' | Out-File result.txt",
+    "Set-Content -Value 'input.bbmodel' -Path 'summary.txt'",
+    "cat 'input.bbmodel' > report.txt",
+    "# writeFileSync('input.bbmodel', data)",
+    "python -c \"Path('report.txt').write_text(Path('input.bbmodel').read_text())\"",
+    "node -e \"fs.writeFileSync('report.txt', 'input.bbmodel')\"",
+    "const path = 'input.bbmodel'; fs.writeFileSync(path + '.json', data)",
+    "with open(r'input.bbmodel', 'rb') as r, open('copy.bin','wb') as w: pass",
+    "@'\nPath('report.txt').write_text(Path('input.bbmodel').read_text())\n'@ | python -"
+  ],
+  "deny": [
+    "const dest = 'input.bbmodel'; fs.writeFileSync(dest, data)",
+    "with open('input.bbmodel', 'wb') as f: pass",
+    "Path('input.bbmodel').write_bytes(data)",
+    "out = Path('input.bbmodel')\nout.write_text(data)",
+    "fs.createWriteStream(path.join(dir, 'input.bbmodel'))",
+    "Out-File -Encoding utf8 -FilePath 'input.bbmodel'",
+    "echo data >> input.bbmodel",
+    "with open(r'input.bbmodel', mode='wb') as f: pass",
+    "open(os.path.join(folder, 'input.bbmodel'), 'w')",
+    "python -c \"Path('out.bbmodel').write_text(data)\"",
+    "node -e \"fs.writeFileSync('out.bbmodel', data)\"",
+    "fs.writeFileSync(\n  dest + '.bbmodel', data)",
+    "@'\nPath('out.bbmodel').write_bytes(data)\n'@ | python -"
+  ],
+  "patch": "*** Begin Patch\n*** Update File: a.js\n-const x = 'input.bbmodel'\n+const x = 'other'\n*** Update File: b.js\n+writeFileSync('report.txt', value)\n*** End Patch"
+}

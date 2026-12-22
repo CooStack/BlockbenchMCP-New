@@ -35,6 +35,7 @@ export const editSchema = object({
 
 export const editHelp = `bb_create.plan 示例：{"groups":[{"name":"body","origin":[0,2,0]}],"cubes":[{"name":"torso","group":"body","from":[-2,0,-1],"to":[2,4,1]}],"texture":{"name":"skin","width":16,"height":16,"fill":"#345678"}}
 groups 先父后子。from、to、origin 用模型坐标 [x,y,z]，rotation 用度。modify 按 uuid 或唯一 name 定位，只改所传字段。方盒或面的 texture 可用纹理名或 UUID。
+可动实体和机构用 groups 建关节链，origin 放在转轴，方盒用 group 挂到对应骨骼。灰模阶段就区分驱动骨与从动骨，按结构配置持续联动和限位，查 bb_catalog(name="constraint")。用 bb_inspect(section="groups") 和 bb_render(rig:true) 核对，再按接触关系配置 IK，见 bb_help(topic="motion")。
 ${curveHint}
 新盒默认自动展开。uv:[u,v] 指定起点，展开宽 2×(X+Z)、高 Y+Z。uv:[u1,v1,u2,v2] 让六面共用矩形。逐面布局改用 faces，新盒给齐六面，如 north:{uv:[0,0,4,4],rotation:90}。已有逐面布局可只改 faces:{north:{texture:"skin"}}。
 uvSize:[256,256] 设置工程逻辑宽高，仅限未放置元素时。texture.rectangles 用位图像素，如 {uv:[左,上,右,下],color:"#RRGGBB"}。像素坐标＝UV 坐标×位图尺寸÷逻辑尺寸。

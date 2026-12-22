@@ -1,3 +1,6 @@
+import { mappingKey } from './first-person.js';
+import { rigReport } from './rig-report.js';
+
 const channels = ['position', 'rotation', 'scale'];
 const interpolations = ['linear', 'catmullrom', 'bezier', 'step'];
 const easings = ['linear', ...['Sine', 'Quad', 'Cubic'].flatMap(shape => ['easeIn', 'easeOut', 'easeInOut'].map(prefix => prefix + shape))];
@@ -16,9 +19,14 @@ export const motionSchema = {
     tracks: {
       type: 'array', minItems: 1,
       items: {
-        type: 'object', additionalProperties: false, required: ['bone', 'channel', 'keyframes'],
+        type: 'object', additionalProperties: false, required: ['channel', 'keyframes'],
+        oneOf: [
+          { required: ['bone'], properties: { bone: { type: 'string' }, controller: { type: 'null' } } },
+          { required: ['controller'], properties: { bone: { type: 'null' }, controller: { type: 'string' }, channel: { const: 'position' } } }
+        ],
         properties: {
-          bone: { type: 'string', minLength: 1, description: '骨骼组名或 UUID。' },
+          bone: { type: 'string', minLength: 1, description: '骨骼组或 IK 控制器的名称或 UUID。与 controller 二选一。' },
+          controller: { type: 'string', minLength: 1, description: 'IK 控制器或极点空物体的名称或 UUID。仅 position，值为相对初始位置的偏移。' },
           channel: { type: 'string', enum: channels }, ...curves,
           keyframes: {
             type: 'array', minItems: 1,
@@ -45,6 +53,12 @@ export const motionSchema = {
 
 export const motionHelp = `tracks 按骨骼组名或 UUID 指定 position、rotation、scale。关键帧时间为秒，按升序排列，间隔至少 0.001 秒。value 为标量或 XYZ，rotation 用度。interpolation 可选 linear、catmullrom、bezier、step。新建传 name，修改传 animation_id，二选一。
 示例：{"revision":"1","name":"turn","length":1.2,"tracks":[{"bone":"head","channel":"rotation","interpolation":"linear","keyframes":[{"time":0,"value":0},{"time":0.25,"value":[0,25,0]},{"time":1.2,"value":0}]}]}
+每轨用 bone 或 controller 二选一。controller 按名称或 UUID 指定控制器或极点空物体，只写 position，相对初始位置偏移。bone 也可指定控制器，同名时优先骨骼组。IK 需在当前动画给控制器至少一个位置键，固定目标可在 0 秒写零偏移。
+多骨动画先查 bb_catalog(name="constraint")，用 bb_call(name="constraint",args:{}) 回读并复用。跨链跟随用 copy_position，比例或反向传动用 copy_rotation，关节活动范围和滑轨行程用 limit_rotation / limit_position。复制轴只给驱动端打键；限位轴仍需动作输入。约束作用于整个工程，临时接触不要绑永久跟随。
+落脚支撑、抓握、击打等有明确末端目标时用 IK；控制器放在受控链外，按需用 pole 指定肘膝弯曲方向。自由摆动可用 FK。已有 upper → forearm → hand 三级组，hand 初始轴心为 [4,0,0] 时：
+先 bb_call：{"revision":"1","name":"rig","args":{"items":[{"type":"ik","name":"grip","source":"upper","target":"hand","position":[4,0,0]}]}}
+再 bb_motion（用最新 revision）：{"revision":"2","name":"reach","tracks":[{"controller":"grip","channel":"position","keyframes":[{"time":0,"value":0},{"time":0.5,"value":[0,2,-1]}]}]}
+用 bb_render(rig:true) 检查中间帧和接触点，确认当前片段的目标有位置键；极点键不能激活目标。保留控制器，导出动画时再烘焙。
 原生 Bezier 的 handles 放在起点键，包含 outgoing 和 incoming 控制点。该键与下一键均设 bezier。GeckoLib 用 linear 插值和终点键 easing，如 easeInOutSine。替换同一时间的单值键需 replace:true。省略 length 时取原时长与本次末键时间的较大值，显式值不可短于该值。循环检查首尾姿态，完整转圈可用 360°。`;
 
 function resolve(items, id, kind) {
@@ -60,10 +74,17 @@ const axes = ['x', 'y', 'z'];
 function planTracks(args, animation, gecko) {
   if (!Array.isArray(args.tracks) || !args.tracks.length) throw new Error('tracks 至少需要 1 条轨道。');
   const seen = new Set();
-  return args.tracks.map(track => {
-    const group = resolve(Group.all, track.bone, '骨骼');
+  const controllers = globalThis.NullObject?.all ?? [];
+  return args.tracks.map((track, index) => {
+    if ((track.bone !== undefined) === (track.controller !== undefined)) throw new Error(`tracks[${index}] 需指定 bone 或 controller，二选一。`);
+    const idOrName = track.controller ?? track.bone;
+    const control = track.controller !== undefined || controllers.some(o => o.uuid === idOrName) ||
+      (!Group.all.some(o => o.uuid === idOrName || o.name === idOrName) && controllers.some(o => o.name === idOrName));
+    const group = control ? resolve(controllers, idOrName, '控制器') : resolve(Group.all, idOrName, '骨骼');
     const { channel, keyframes } = track;
     const label = `${group.name}.${channel}`;
+    if (control && channel !== 'position') throw new Error(`控制器 ${label} 仅支持 position 通道。`);
+    if (control && group.locked) throw new Error(`控制器 ${group.name} 已锁定。`);
     if (!channels.includes(channel)) throw new Error(`${label} 不支持通道“${channel}”，可选 ${channels.join('、')}。`);
     if (!Array.isArray(keyframes) || !keyframes.length) throw new Error(`${label}.keyframes 至少需要 1 个关键帧。`);
     const id = `${group.uuid}.${channel}`;
@@ -192,5 +213,20 @@ export function motion(args) {
     throw error;
   }
   const count = tracks.reduce((sum, track) => sum + track.keys.length, 0);
-  return { text: `已${creating ? '创建' : '更新'}动画 ${target.name} ${target.uuid} · ${length}s ${target.loop} · ${tracks.length}轨 ${count}键${warnings.length ? '。' + warnings.slice(0, 4).join('。') : ''}` };
+  const result = { text: `已${creating ? '创建' : '更新'}动画 ${target.name} ${target.uuid} · ${length}s ${target.loop} · ${tracks.length}轨 ${count}键${warnings.length ? '。' + warnings.slice(0, 4).join('。') : ''}` };
+  const mapped = gecko && Project[mappingKey];
+  const report = Format.bone_rig && rigReport(Project, target);
+  if (report?.preview || report?.advisory) result.text += `\n${report.text}`;
+  if (mapped || report?.preview) {
+    const keys = [...new Set(tracks.flatMap(t => t.keys.map(k => k.time)))].sort((a,b) => a-b);
+    const times = keys.length <= 3 ? keys : [keys[0], keys[Math.floor(keys.length / 2)], keys.at(-1)];
+    if (mapped) {
+      result.firstPersonPreview = { thirdPerson: true, scanAim: true, animation_id: target.uuid, times, width: 512, height: 288 };
+      result.text += `\n第一、第三人称参考 · ${times.join('、')} 秒。瞄准和击发前后用 bb_render 加密采样检查准星。`;
+    } else {
+      if (times.length === 2) times.splice(1, 0, (times[0] + times[1]) / 2);
+      result.rigPreview = { rig: true, animation_id: target.uuid, times, columns: times.length, views: { iso:[0.65,0.35,-1] } };
+    }
+  }
+  return result;
 }

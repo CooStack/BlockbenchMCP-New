@@ -1,4 +1,5 @@
 import {createAgent} from '../core/agent.js'
+import {awaitReceipt} from './await-receipt.js'
 import {randomUUID} from 'node:crypto'
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
@@ -7,9 +8,10 @@ const name='Trial-'+randomUUID().slice(0,8)
 const agent=createAgent(name,process.cwd())
 let revision,project
 async function run(tool,input={}){
-  const r=await agent.call(tool,input)
+  const r=await awaitReceipt(agent.call,tool,input)
   const text=r.content[0].text
   console.log(tool,input.name??'',text.slice(0,190))
+  if(r.structuredContent?.open && r.structuredContent.partial) project=r.structuredContent.project
   if(r.isError)throw Error(text)
   const match=/project=([\w-]+) revision=(\d+)/.exec(text)
   if(match){project=match[1];revision=match[2]}

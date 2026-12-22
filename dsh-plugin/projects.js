@@ -5,11 +5,21 @@ function failure(code) {
   return { ok: false, error: { code, message: code, details: {} } }
 }
 
-async function request(op, args = {}) {
-  const result = await send({ owner: 'dsh:sidebar', id: randomUUID(), op, args })
+async function request(op, args = {}, transport = send) {
+  const result = await transport({ owner: 'dsh:sidebar', id: randomUUID(), op, args })
   if (result.error || !Array.isArray(result.projects)) return null
-  const projects = result.projects.map(({ uuid, name, format, count, revision }) => ({ uuid, name, format, count, revision }))
+  const projects = result.projects.map(projectSummary)
   return { projects, current: result.current ?? null, hidden: Boolean(result.hidden) }
+}
+
+export function projectSummary({ uuid, name, format, count, revision, firstPerson }) {
+  return { uuid, name, format, count, revision, ...(firstPerson === true ? { firstPerson: true } : {}) }
+}
+
+export function previewArguments(project, firstPerson, thirdPerson) {
+  if (firstPerson === true && thirdPerson === true) return null
+  if (firstPerson === true) return { project, firstPerson: true }
+  return thirdPerson === true ? { project, thirdPerson: true } : { project }
 }
 
 const endpoint = 'blockbench-mcp'
@@ -24,22 +34,24 @@ export const projectRoute = {
   },
 }
 
-export async function projectRpc(method, payload, signal) {
+export async function projectRpc(method, payload, signal, transport = send) {
   if (!['list','focus','preview'].includes(method)) return failure('invalid')
   const project = payload?.project
   if (method !== 'list' && (typeof project !== 'string' || !project)) return failure('invalid')
   try {
     signal.throwIfAborted()
     if (method === 'preview') {
-      const result = await send({ owner: 'dsh:sidebar', id: randomUUID(), op: 'preview', args: { project } })
+      const args = previewArguments(project, payload.firstPerson, payload.thirdPerson)
+      if (!args) return failure('invalid')
+      const result = await transport({ owner: 'dsh:sidebar', id: randomUUID(), op: 'preview', args })
       return result.project === project && result.image ? { ok: true, value: result.image } : failure('previewFailed')
     }
-    const snapshot = await request('list')
+    const snapshot = await request('list', {}, transport)
     if (!snapshot) return failure('unavailable')
     if (method === 'list') return { ok: true, value: snapshot }
     if (!snapshot.projects.some(item => item.uuid === project)) return failure('closed')
     signal.throwIfAborted()
-    const value = await request('focus', { project })
+    const value = await request('focus', { project }, transport)
     return value?.current === project ? { ok: true, value } : failure('focusFailed')
   } catch {
     return failure('unavailable')

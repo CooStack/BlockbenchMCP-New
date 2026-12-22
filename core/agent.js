@@ -11,6 +11,7 @@ import { curveHint } from '../desktop/curve.js'
 import { motionSchema, motionHelp } from '../desktop/motion.js'
 import { auditSchema, auditHelp } from '../desktop/audit.js'
 import { renderSchema, renderHelp } from '../desktop/render.js'
+import { mappingHelp, mappingCodecs } from '../desktop/mapping-help.js'
 
 const ajv = new Ajv({strict:false, ownProperties:true, verbose:true})
 const text = {type:'string', minLength:1}
@@ -18,9 +19,9 @@ const path = {...text, description:'工作区已有目录下的新文件路径'}
 const project = {...text, description:'工程 UUID，仅绑定一个时可省略'}
 const revision = {...text, description:'最近回执中的版本字符串'}
 const format = {...text, description:'新建格式 ID，默认 free，选项见 bb_list'}
-const help = { edit: editHelp, motion: motionHelp, render: renderHelp, audit: auditHelp }
+const help = { edit: editHelp, motion: motionHelp, render: renderHelp, audit: auditHelp, ...mappingHelp }
 const tools = new Map()
-export const instructions = `Blockbench / BBModel 建模只用 bb_*，禁止用脚本或桌面自动化代建。窗口最小化时照常编辑。已有工程用 bb_list、bb_attach，后续沿用同一 project 和最新 revision。用 bb_edit 分批建模，bb_motion 做动画，每阶段查看并展示预览。${curveHint}用 bb_export 导出。已排队的请求只查 bb_status。`
+export const instructions = `Blockbench / BBModel 建模只用 bb_*，禁止用脚本或桌面自动化代建。窗口最小化时照常编辑。已有工程用 bb_list、bb_attach，后续沿用同一 project 和最新 revision。用 bb_edit 分批建模，bb_motion 做动画，每阶段查看并展示预览。动画审查用 bb_render(animation_id,path:"review.gif",fps:20) 录制并交付 GIF（3–24 fps）。按当前会话视频理解能力判断，不按模型名：支持时用 read_video 或等效能力看完整动图，检查节奏、跳变、滑移和循环接缝，按时间点复核；不支持、只能看首帧或读取失败时仍交付 GIF，自己继续用多视角 times 拼图和骨架检查。可动实体和机构从灰模起建父子骨链、设轴心并挂几何。约束优先：打键前逐链查驱动、从动和活动范围。跨链跟随、比例或反向传动、关节与行程限位，查 bb_catalog(name="constraint") 后用 bb_call 建或复用约束，复制轴只给驱动端打键。刚性附着用父子层级。支撑、抓握、击打落点由末端决定时查 bb_catalog(name="rig")，用 bb_call 建或复用 IK，设弯曲方向，给 controller 打 position 键；自由摆动用 FK。用 bb_render(rig:true) 查中间帧、接触和极限姿态，核对约束轴、IK 伸展、超距和滑移，漏绑漏键先补再交付。保留控制器与约束，仅导出游戏 animations 时自动烘焙。GeckoLib 映射查 bb_catalog(name="first_person") 或 bb_catalog(name="third_person")，共用绑定；单视角偏差用 preview 试摆、calibrate 调整，不改共用关键帧。接入按目标版本取 op:"code"，第三人称须注册玩家层，勿猜偏移。瞄准、击发前后用 bb_render(firstPerson:true) 加密检查准星遮挡，thirdPerson:true 复核肩轴与持握。${curveHint}用 bb_export 导出。已排队的请求只查 bb_status。`
 // 保留 MCP 的可省略字段，同时允许严格客户端用 null 填充可选槽位。
 function publicSchema(schema) {
   if (schema.items) return {...schema, items:publicSchema(schema.items)}
@@ -56,7 +57,7 @@ const plan={type:'object',additionalProperties:true,description:'首批建模用
 define('create','新建并选中工程，返回 project 和 revision。省略 plan 创建空工程。',{name:text,format,plan,preview},['name'])
 define('load','首次导入可信、自包含的 .bbmodel 并绑定工程。',{path:{...text,description:'工作区内已有文件，最大 32 MiB'}},['path'])
 define('attach','绑定并选中已打开的工程，可绑定多个。',{project:{...text,description:'bb_list 返回的工程 UUID'}},['project'])
-define('status','按排队时返回的 id 查询进度或回执摘要。',{id:text},['id'])
+define('status','按排队时返回的 id 查询进度；完成后读取原回执和图片，不重新执行操作。',{id:text},['id'])
 const kind = {type:'string',enum:['tool','resource','prompt']}
 define('catalog','列出原生操作（默认 kind=tool）。search 按关键词筛选，name 精确查参数。无需绑定。',{project,kind,name:text,search:text})
 define('help','查看参数示例和格式限制，无需绑定。',{topic:{type:'string',enum:Object.keys(help)}},['topic'])
@@ -64,15 +65,24 @@ define('inspect','读取工程摘要（默认）或分页明细。section=uv 返
 const newProject={...text,description:'新工程名，与 project、revision、modify 互斥'}
 define('edit','批量编辑几何、UV 和贴图，一次撤销。已有工程传 revision。新盒默认自动展开，按 bb_inspect 的 UV 岛绘制。',{project,revision,preview,newProject,format},[],editSchema)
 const validatePlan=ajv.compile(editSchema)
-define('motion','批量编辑骨骼轨道，时间用秒。',{project,revision},['revision'],motionSchema)
+define('motion','编辑骨骼或 IK 控制器轨道（秒）。联动先用 bb_call 配 rig 或 constraint，见 bb_help(topic="motion")。',{project,revision},['revision'],motionSchema)
 define('audit','检查静态方盒的重面、近面、反向接触和体积相交。',{project},[],auditSchema)
-define('render','离屏截图或多视角动画拼图。传 path 另存 PNG。',{project,path},[],renderSchema)
-define('export','导出工程或指定格式的文本文件。',{project,path,codec:{...text,description:'默认 project（.bbmodel）；animations、gecko_geometry 等用 .json'}},['path'])
-define('call','按 bb_catalog 的 name 和 args 执行。kind=tool（默认）除 curve 的 fit/sample 外均需 revision。batch 依次执行 steps，出错保留已完成步骤。',{project,revision,kind,name:text,args:{type:'object',additionalProperties:true},raw:{type:'boolean',description:'true 取消最外层 3200 字符截断'},shared:{type:'boolean',description:'操作共享编辑器，需授权独占；断线不重放'}},['name'])
+define('render','离屏 PNG 拼图；传 animation_id 和 .gif 路径录制动画（默认 20 fps）。',{project,path},[],renderSchema)
+define('export','保存可编辑工程；GeckoLib/基岩 animations 导出时自动烘焙 IK 和约束，不改源轨道。',{project,path,codec:{...text,description:'默认 project（.bbmodel）；first_person_java / third_person_java 同一双视角 MappedItemRenderer.java；其余用 .json'}},['path'])
+define('call','按 bb_catalog 的 name 和 args 执行。kind=tool（默认）除 curve 的 fit/sample、first_person 和 third_person 的 show/code/preview 外均需 revision。batch 依次执行 steps，出错保留已完成步骤。',{project,revision,kind,name:text,args:{type:'object',additionalProperties:true},raw:{type:'boolean',description:'true 取消最外层 3200 字符截断'},shared:{type:'boolean',description:'操作共享编辑器，需授权独占；断线不重放'}},['name'])
 
 const typeNames = {string:'字符串',object:'对象',array:'数组',integer:'整数',number:'数字',boolean:'布尔值'}
 // anyOf 各分支会分别报错。优先指出具体子字段，否则列出允许的写法。
 function parameterError(prefix, errors) {
+  const track = errors.find(e => e.keyword==='oneOf' && /^\/tracks\/\d+$/.test(e.instancePath))
+  if (track) {
+    const field = `${prefix}.tracks[${track.instancePath.split('/').at(-1)}]`
+    const {bone,controller,channel} = track.data
+    if ((bone === undefined) === (controller === undefined)) return `${field} 需指定 bone 或 controller，二选一`
+    const key = controller !== undefined ? 'controller' : 'bone'
+    if (typeof track.data[key] !== 'string') return `${field}.${key} 需要字符串`
+    if (controller !== undefined && channel !== undefined && channel !== 'position') return `${field}.channel 控制器仅支持 position，值为相对初始位置的偏移`
+  }
   const union = errors.find(e=>e.keyword==='anyOf')
   const detail = union && errors.find(e=>e.instancePath.startsWith(union.instancePath+'/'))
   const {instancePath,keyword,params,parentSchema:schema,message} = detail ?? union ?? errors[0]
@@ -107,8 +117,10 @@ function parameterError(prefix, errors) {
 
 function filePath(root, input, op, codec) {
   const target = resolve(root, input)
-  const suffix = op==='render' ? '.png' : op==='export' && codec && codec!=='project' ? '.json' : '.bbmodel'
-  if (extname(target).toLowerCase()!==suffix) throw Error(`path 扩展名应为 ${suffix}`)
+  const java = op==='export' && mappingCodecs.includes(codec)
+  if (java && basename(target)!=='MappedItemRenderer.java') throw Error(`${codec} 文件名需为 MappedItemRenderer.java`)
+  const suffix = op==='render' ? '.png' : java ? '.java' : op==='export' && codec && codec!=='project' ? '.json' : '.bbmodel'
+  if (extname(target).toLowerCase()!==suffix && !(op==='render' && /\.gif$/i.test(target))) throw Error(`path 扩展名应为 ${suffix}${op==='render'?' 或 .gif':''}`)
   if (basename(target).includes(':')) throw Error('path 文件名含冒号')
   try {
     const actual = op==='load' ? realpathSync(target) : join(realpathSync(dirname(target)),basename(target))
@@ -120,19 +132,20 @@ function filePath(root, input, op, codec) {
 }
 function response(result) {
   let message = result.text
-  if (result.project && !result.closed && result.revision!=null) message += `\nproject=${result.project} revision=${result.revision}`
+  if (result.project && !result.closed && result.revision!=null) message += `\n${result.code===true?'// ':''}project=${result.project} revision=${result.revision}`
   const content = [{type:'text', text:message}]
   if (result.image) content.push({type:'image',mimeType:result.mimeType||'image/png',data:result.image})
   if (result.images) content.push(...result.images)
   const reply={content, isError:Boolean(result.error)}
-  if (result.opened || result.closed) reply.structuredContent={project:result.project,revision:result.revision,open:!result.closed,partial:Boolean(result.partial),preview:Boolean(result.image)}
+  if (result.queued) reply.structuredContent={queued:true,id:result.id}
+  else if (result.opened || result.closed) reply.structuredContent={project:result.project,revision:result.revision,open:!result.closed,partial:Boolean(result.partial),preview:Boolean(result.image)}
   return reply
 }
 const brief = {
   groups:'{name,parent?,origin?,rotation?}，父组在前',
   cubes:'{name,from,to,group?,origin?,rotation?,inflate?,uv?,faces?,texture?}，坐标 [x,y,z] 逐轴 from < to，旋转用度，uv 与 faces 互斥',
   texture:'新建 {name,width,height,fill?}；复用时在方盒或面上填纹理名或 UUID',
-  tracks:'{bone,channel,keyframes:[{time,value}]}，channel 为 position、rotation 或 scale，value 填数字或 [x,y,z]'
+  tracks:'{bone,channel,keyframes:[{time,value}]}，channel 为 position、rotation 或 scale，value 填数字或 [x,y,z]；IK 用 controller 替代 bone，仅 position 相对初始位置'
 }
 export function initialTools() {
   return Array.from(tools.values(),({definition})=>{
@@ -176,7 +189,9 @@ export function createAgent(identity, workspace, onChange=()=>{}) {
       try {
         const target = output?filePath(root,output,'export','particle'):filePath(root,args.path,op,args.codec)
         const data = op==='render' ? Buffer.from(result.image,'base64') : result.file
+        if (op==='render' && /\.gif$/i.test(target) && data.toString('ascii',0,6)!=='GIF89a') throw Error('桌面端未返回 GIF，请更新 Blockbench 插件')
         writeFileSync(target,data,{flag:'wx'})
+        if (op==='render' && /\.gif$/i.test(target)) delete result.image
         result.text = (output?'':result.text+'\n')+`已保存 ${relative(root,target)}`
         delete result.file
       } catch(error) {
@@ -198,7 +213,7 @@ export function createAgent(identity, workspace, onChange=()=>{}) {
         if (op==='status') {
           const receipt=queue.status(args.id)
           if (!receipt) return response({error:true,text:`当前队列没有此回执：${args.id}`})
-          if (receipt.queued) return response(receipt)
+          if (receipt.queued || receipt.deferred) return response(receipt)
           return response({...receipt,text:`历史回执 ${args.id}\n${receipt.text}`})
         }
         if (op==='help') return response({text:help[args.topic]})

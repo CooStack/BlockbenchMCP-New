@@ -1,6 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createRouter } from '../desktop/router.js'
+import { mappingKey } from '../desktop/first-person.js'
+import { call as native } from '../desktop/native.js'
+import * as Three from 'three'
 
 function fixture() {
   const files = new Map()
@@ -46,6 +49,72 @@ function fixture() {
   }
 }
 
+test('绑定与撤销需正确版本；查询、生成、侧栏只读；重复回执复用专用视角；截图失败不重复提交', async () => {
+  const { call, handlers } = fixture()
+  globalThis.THREE = Three
+  globalThis.Undo = { initEdit() {}, finishEdit() {} }
+  const original = Codecs.project.compile
+  Codecs.project.compile = () => ({...original(),[mappingKey]:Project[mappingKey]})
+  handlers.call = native
+  Formats.geckolib_model={id:'geckolib_model'}
+  const { project, revision } = await call('a','create',{name:'hands',format:'geckolib_model'})
+  Project.groups=[{name:'arm',uuid:'id',origin:[0,0,0]}]
+  const opts={project,name:'first_person'}
+  const bind={...opts,args:{op:'bind',right:{bone:'arm',grip:[0,0,0]}}}
+  assert.equal((await call('a','call',{...bind,revision})).error,true)
+  assert.ok(!Project[mappingKey])
+  const current=await call('a','inspect',{project})
+  const frames=[]
+  handlers.render=args=>{frames.push(args);return {image:'perspective'}}
+  const bound=await call('a','call',{...bind,revision:current.revision},'bind')
+  assert.equal(bound.image,'perspective')
+  assert.notEqual(bound.revision,current.revision)
+  assert.equal((await call('a','call',bind,'bind')).image,'perspective')
+  assert.equal((await call('a','list',{})).projects[0].firstPerson,true)
+  assert.equal((await call('panel','preview',{project,firstPerson:true})).image,'perspective')
+  const pair={firstPerson:true,thirdPerson:true,columns:1}
+  assert.deepEqual(frames,[pair,{firstPerson:true}])
+  assert.equal((await call('panel','preview',{project,thirdPerson:true})).image,'perspective')
+  assert.deepEqual(frames.at(-1),{thirdPerson:true,width:512,height:512})
+  const java=await call('a','call',{...opts,args:{op:'code'}})
+  const output=await call('a','export',{project,codec:'first_person_java'})
+  assert.equal(output.file,java.text)
+  assert.match(java.text,/class MappedItemRenderer/)
+  assert.equal(java.revision,bound.revision)
+  const third={project,name:'third_person'}
+  const info=await call('a','call',{...third,args:{op:'show'}})
+  assert.equal(JSON.parse(info.text).right.bone,'arm')
+  assert.equal(info.revision,bound.revision)
+  assert.equal((await call('a','call',{...third,args:{op:'code'}})).text,java.text)
+  assert.equal((await call('a','export',{project,codec:'third_person_java'})).file,java.text)
+  assert.match((await call('a','inspect',{project,section:'codecs',filter:'third_person'})).text,/third_person_java/)
+  assert.equal((await call('a','call',{...bind,...third})).error,true)
+  assert.equal((await call('a','call',{...third,args:{op:'clear'}})).error,true)
+  assert.equal((await call('a','inspect',{project})).revision,bound.revision)
+  const adjust={...third,args:{op:'calibrate',adjust:{scale:0.8}}}
+  assert.equal((await call('a','call',adjust)).error,true)
+  assert.equal(Project[mappingKey].thirdAdjust,undefined)
+  const calibrated=await call('a','call',{...adjust,revision:bound.revision})
+  assert.notEqual(calibrated.revision,bound.revision)
+  assert.equal(Project[mappingKey].thirdAdjust.scale,0.8)
+  assert.equal(Project[mappingKey].firstAdjust,undefined)
+  const saved=await call('a','export',{project,codec:'third_person_java'})
+  assert.match(saved.file,/thirdRoot = adjustRoot/)
+  assert.equal(saved.file,(await call('a','call',{...opts,args:{op:'code'}})).text)
+  let writes=0
+  handlers.motion=()=>{writes++;return {text:'motion',firstPersonPreview:{animation_id:'test',times:[0,1]}}}
+  handlers.render=args=>{frames.push(args);throw Error('mock')}
+  const result=await call('a','motion',{project,revision:calibrated.revision},'m')
+  assert.match(result.text,/编辑已提交，第一人称预览失败/)
+  assert.deepEqual(frames.at(-1),{firstPerson:true,animation_id:'test',times:[0,1]})
+  await call('a','motion',{project,revision:calibrated.revision},'m')
+  assert.equal(writes,1)
+  const clear={...opts,args:{op:'clear'}}
+  assert.equal((await call('a','call',clear)).error,true)
+  assert.equal((await call('a','call',{...clear,revision:result.revision})).error,undefined)
+  assert.equal((await call('panel','list',{})).projects[0].firstPerson,undefined)
+})
+
 test('新建或首次接入提示可选拟合，不重复提醒或触发额外建模',async()=>{
   const {call}=fixture()
   const hint=/bb_catalog\(name="curve"\)/
@@ -59,6 +128,148 @@ test('新建或首次接入提示可选拟合，不重复提醒或触发额外�
   const fitted=await call('a','create',{name:'fitted',plan:{curves:[{name:'dial',mode:'disc',radius:3,sides:8}]}})
   assert.equal(fitted.error,undefined)
   assert.doesNotMatch(fitted.text,hint)
+})
+
+test('可动格式首次绑定引导、静态绑定统计、动画回执复用图片和诊断',async()=>{
+  const {call,handlers}=fixture()
+  Formats.moving={id:'moving',bone_rig:true,animation_mode:true}
+  assert.doesNotMatch((await call('a','create',{name:'static'})).text,/可动实体/)
+  const {text,project}=await call('a','create',{name:'machine',format:'moving',plan:{name:'box'}})
+  assert.match(text,/组骨骼 0.*IK 目标 0\n可动实体.*controller/)
+  const parent={uuid:'g',name:'base'}
+  Project.groups=[parent]
+  Project.elements=[{type:'cube',name:'a',parent},{type:'cube',name:'b',parent:'root'}]
+  const summary=await call('a','inspect',{project})
+  assert.match(summary.text,/方盒分挂 1 组，未挂组 1/)
+  assert.doesNotMatch(summary.text,/可动实体/)
+  const rigPreview={rig:true,animation_id:'take',times:[0,0.5,1]}
+  let writes=0
+  const renders=[]
+  handlers.motion=()=>{writes++;return {text:'motion',rigPreview}}
+  handlers.render=options=>{renders.push(options);return {image:'rig',diagnostics:'IK 0/0'}}
+  const args={project,revision:summary.revision}
+  for(let i=0;i<2;i++) {
+    const r=await call('a','motion',args,'take')
+    assert.equal(r.image,'rig')
+    assert.equal(r.rigPreview,undefined)
+    assert.equal(r.text,'motion\nIK 0/0')
+  }
+  assert.equal(writes,1)
+  assert.deepEqual(renders,[rigPreview])
+})
+
+test('首张预览阻塞时编辑已持久化，同一请求立即取回版本，不重写或重绘',async()=>{
+  const {call,handlers,stored}=fixture()
+  const started=Promise.withResolvers(), frame=Promise.withResolvers()
+  let renders=0
+  handlers.render=()=>{renders++;started.resolve();return frame.promise}
+  const args={name:'slow',plan:{name:'box'}}
+  const original=call('a','create',args,'slow')
+  const simultaneous=call('a','create',args,'slow')
+  await started.promise
+  try {
+    const project=Project.uuid
+    const saved=JSON.parse(stored())
+    assert.equal(saved.projects[project].version,1)
+    assert.equal(saved.receipts[JSON.stringify(['a','slow'])].opened,true)
+    const replay=await call('a','create',args,'slow')
+    assert.equal(replay.project,project)
+    assert.equal(replay.revision,'1')
+    assert.equal(replay.opened,true)
+    assert.equal(replay.image,undefined)
+    assert.match(replay.text,/已提交.*bb_render/)
+    assert.match((await call('a','edit',{project},'slow')).text,/已用于 create/)
+    assert.match((await call('a','create',{project:'other'},'slow')).text,/已用于 create/)
+  } finally { frame.resolve({image:'ready'}) }
+  assert.equal((await original).image,'ready')
+  assert.equal((await simultaneous).image,'ready')
+  assert.equal((await call('a','create',args,'slow')).image,'ready')
+  assert.equal(ModelProject.all.length,1)
+  assert.equal(Project.elements.length,1)
+  assert.equal(renders,1)
+})
+
+test('重投只返回当前版本预览；手改、新版本和快照不可用都不能返回旧图',async()=>{
+  const {call,handlers}=fixture()
+  let renders=0
+  handlers.render=()=>({image:`image-${++renders}`})
+  const args={name:'cached',plan:{name:'box'}}
+  const first=await call('a','create',args,'first')
+  const replay=async()=>{
+    const r=await call('a','create',args,'first')
+    assert.equal(r.project,first.project)
+    assert.equal(r.revision,'1')
+    assert.equal(r.opened,true)
+    assert.equal(r.image,undefined)
+    assert.match(r.text,/历史回执.*bb_inspect/s)
+    assert.match(r.text,/bb_render/)
+  }
+  const compile=Codecs.project.compile
+  Codecs.project.compile=()=>{throw Error('busy')}
+  await replay()
+  Codecs.project.compile=compile
+  Project.elements.push({name:'manual'})
+  await replay()
+  Project.elements.pop()
+  const second=await call('a','edit',{project:first.project,revision:first.revision,name:'new'})
+  assert.equal(second.image,'image-2')
+  await replay()
+  assert.equal(renders,2)
+})
+
+test('缓存按请求隔离且容量有限；淘汰后不重绘，显式取图不复用',async()=>{
+  const {call,handlers,stored}=fixture()
+  let renders=0
+  handlers.render=()=>({image:`png-${++renders}`})
+  const create=i=>call('owner'+i,'create',{name:'draft'+i,plan:{name:'box'}},'same')
+  const first=await create(0)
+  for (let i=1;i<=8;i++) await create(i)
+  const r=await create(0)
+  assert.equal(r.image,undefined)
+  assert.equal(r.project,first.project)
+  assert.equal(r.revision,'1')
+  assert.match(r.text,/bb_render/)
+  assert.equal((await create(8)).image,'png-9')
+  assert.equal(renders,9)
+  for (const image of ['png-10','png-11']) assert.equal((await call('owner0','render',{project:first.project},'explicit')).image,image)
+  assert.doesNotMatch(stored(),/png-/)
+})
+
+test('超大预览只随首个响应返回，重启和重投都保留工程打开状态',async()=>{
+  const {call,handlers,restart,stored}=fixture()
+  let renders=0
+  handlers.render=()=>{renders++;return {image:'x'.repeat(4*1024*1024+1)}}
+  const create=()=>call('a','create',{name:'large',plan:{name:'box'}},'large')
+  const first=await create()
+  assert.ok(first.image)
+  assert.ok(stored().length<4096)
+  const retry=await create()
+  restart()
+  for(const replay of [retry,await create()]) {
+    assert.equal(replay.opened,true)
+    assert.equal(replay.project,first.project)
+    assert.equal(replay.revision,first.revision)
+    assert.equal(replay.image,undefined)
+    assert.match(replay.text,/bb_render/)
+  }
+  assert.equal(renders,1)
+})
+
+test('原生批次已附的自动预览也只复用原图，禁用预览不提示重取',async()=>{
+  const {call,handlers}=fixture()
+  const {project,revision}=await call('a','create',{name:'batch'})
+  let writes=0
+  handlers.call=()=>({text:'batch',image:`batch-${++writes}`})
+  for(let i=0;i<2;i++) {
+    const r=await call('a','call',{project,revision,name:'batch'},'batch')
+    assert.equal(r.image,'batch-1')
+  }
+  assert.equal(writes,1)
+  for(let i=0;i<2;i++) {
+    const r=await call('a','edit',{project,revision,name:'box',preview:false},'skip')
+    assert.equal(r.image,undefined)
+    assert.doesNotMatch(r.text,/bb_render/)
+  }
 })
 
 test('逐面读回识别同图镜像重叠，忽略共边和不同纹理',async()=>{
@@ -107,10 +318,17 @@ test('重查已关闭工程的创建回执时返回 closed 状态',async()=>{
 
 test('自动预览失败时回执区分编辑结果和取图操作',async()=>{
   const {call,handlers}=fixture()
-  handlers.render=()=>{throw Error('WebGL')}
-  const result=await call('a','create',{name:'render',plan:{name:'box'}})
+  let renders=0
+  handlers.render=()=>{renders++;throw Error('WebGL')}
+  const args={name:'render',plan:{name:'box'}}
+  const result=await call('a','create',args,'failed-preview')
   assert.match(result.text,/编辑已提交，预览失败：WebGL.*bb_render/)
   assert.equal(result.error,undefined)
+  const retry=await call('a','create',args,'failed-preview')
+  assert.equal(retry.text,result.text)
+  assert.equal(retry.opened,true)
+  assert.equal(retry.revision,'1')
+  assert.equal(renders,1)
   assert.equal(Project.elements.length,1)
   const preview=await call('sidebar','preview',{project:result.project})
   assert.match(preview.text,/预览失败：WebGL/)
@@ -121,13 +339,15 @@ test('初始计划失败仍保留已打开的工程，可在原 UUID 修正',asy
   const {call,handlers}=fixture()
   const edit=handlers.edit
   handlers.edit=()=>{throw Error('无效尺寸')}
-  const r=await call('a','create',{name:'retry',plan:{name:'box'}})
+  const args={name:'retry',plan:{name:'box'}}
+  const r=await call('a','create',args,'partial')
   assert.equal(r.error,true)
   assert.equal(r.partial,true)
   assert.match(r.text,/批量建模未完成：无效尺寸\n工程已绑定，用 bb_edit 修正/)
   assert.equal(r.project,Project.uuid)
   assert.equal(r.revision,'1')
   handlers.edit=edit
+  assert.deepEqual(await call('a','create',args,'partial'),r)
   assert.equal((await call('a','edit',{project:r.project,revision:r.revision,name:'fixed'})).revision,'2')
   assert.equal(ModelProject.all.length,1)
 })
@@ -368,13 +588,19 @@ test('其他智能体或已共享工程均不得以草稿关闭',async()=>{
   }
 })
 
-test('重启丢失回执后恢复最后快照，重复投递不重复修改', async () => {
-  const { call, restart, stored } = fixture()
+test('重启后恢复最后快照，重复投递返回原版本但不重复修改或渲染', async () => {
+  const { call, restart, stored, handlers } = fixture()
+  let renders=0
+  handlers.render=()=>{renders++;return {image:'pixels'}}
   const p = await call('a', 'create', { name: 'recover' })
   const first = await call('a', 'edit', { ...p, name: 'onlyOnce' }, 'write')
   restart()
   const replay = await call('a', 'edit', { ...p, name: 'onlyOnce' }, 'write')
-  assert.deepEqual(replay, first)
+  assert.equal(replay.project,first.project)
+  assert.equal(replay.revision,first.revision)
+  assert.equal(replay.image,undefined)
+  assert.match(replay.text,/ok.*bb_render/s)
+  assert.equal(renders,1)
   assert.equal(Project.uuid, p.project)
   const output = await call('a', 'export', p)
   assert.deepEqual(JSON.parse(output.file).elements, [{ name: 'onlyOnce' }])
