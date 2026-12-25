@@ -1,3 +1,5 @@
+import {info} from './results.js'
+
 export const constraintKey = 'blockbench_new_constraints'
 export const constraintHelp = `普通骨组约束。空参数列出，items 批量新增，带已有 id 整条替换，remove:[id] 删除。bone（受控）与 source（驱动）填唯一骨名或 UUID。axes 默认 xyz，可选任意非空子集。
 copy_position 按模型空间跟随 source 枢轴；copy_rotation 复制相对静止姿态的局部旋转（度）。复制均用 source × ratio（默认 1，负值反向）+ offset（默认 [0,0,0]）。limit_position、limit_rotation 约束相对静止姿态的局部位移、旋转，min/max 至少一端为 XYZ 数组，某轴不限填 null。原生 IK 后先复制再限制；同一骨同类约束不能重复控制同一轴。
@@ -158,7 +160,7 @@ export function changeConstraints({ items = [], remove = [], ...extra } = {}) {
   if (!project) throw Error('当前没有打开的工程')
   if (Object.keys(extra).length || !Array.isArray(items) || !Array.isArray(remove)) throw Error('请使用 items 与 remove 数组编辑约束')
   const current = listConstraints(project)
-  if (!items.length && !remove.length) return { text: JSON.stringify(current) }
+  if (!items.length && !remove.length) return info(current)
   if (project.format?.animation_mode === false) throw Error('当前工程格式不支持动画')
   const map = new Map(current.map(rule => [rule.id, rule]))
   for (const id of remove) if (!map.delete(id)) throw Error(`remove 找不到约束「${id}」`)
@@ -182,7 +184,7 @@ export function changeConstraints({ items = [], remove = [], ...extra } = {}) {
     throw error
   }
   if (globalThis.Modes?.animate) Animator.preview()
-  return { text: JSON.stringify(rules) }
+  return info(rules)
 }
 
 function modelPosition(mesh, root) {

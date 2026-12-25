@@ -7,6 +7,7 @@ window.__ModuleLoader__.load({
     const title = 'Blockbench MCP'
     const messages = {
       zh: {
+        cap:'GIF 录制分辨率上限', capHint:'所有工程共用，选择后自动保存，下次录制生效。日常审查推荐 360p–480p。', capError:'无法读取或保存上限，请重试', retry:'重试', defaultCap:'默认',
         refresh: '刷新', current: '当前工程', other: '其他已打开的工程', open: '已打开的工程',
         empty: 'Blockbench 暂无打开的工程', unnamed: '未命名工程', show: '在 Blockbench 中显示',
         unavailable: '无法连接 Blockbench，启动应用并启用 Blockbench-new 插件后刷新',
@@ -18,6 +19,7 @@ window.__ModuleLoader__.load({
         hidden: 'Blockbench 窗口已隐藏，可继续后台编辑',
       },
       en: {
+        cap:'Maximum GIF resolution', capHint:'Applies to all projects from the next recording. Auto-saved. Use 360p–480p for reviews.', capError:'Could not load or save the limit.', retry:'Retry', defaultCap:'Default',
         refresh: 'Refresh', current: 'Current project', other: 'Other open projects', open: 'Open projects',
         empty: 'No projects are open in Blockbench', unnamed: 'Untitled project', show: 'Show in Blockbench',
         unavailable: 'Cannot connect to Blockbench. Start the app, enable Blockbench-new, then refresh.',
@@ -45,6 +47,26 @@ window.__ModuleLoader__.load({
           const payload = { method, ...(project ? { project } : {}) }
           if (method === 'preview' && (mode === 'firstPerson' || mode === 'thirdPerson')) payload[mode] = true
           return ctx.connection.rpc.call('/api', id, payload)
+        }
+
+        function GifLimit() {
+          const [cap,setCap] = React.useState(null)
+          const [status,setStatus] = React.useState('loading')
+          async function sync(value) {
+            setStatus('loading')
+            try {
+              const result = await ctx.connection.rpc.call('/api',id,{method:'gifCap',value})
+              if (!result.ok) throw Error()
+              setCap(result.value)
+              setStatus('ready')
+            } catch { setStatus('error') }
+          }
+          React.useEffect(()=>{ void sync() },[])
+          return h('div',{className:'bb-limit'},
+            h('label',null,t('cap'),h('select',{value:cap??'',disabled:status==='loading',onChange:e=>sync(Number(e.target.value))},
+              cap===null && h('option',{value:'',disabled:true},'—'),
+              [360,480,720,1080,1440].map(p=>h('option',{key:p,value:p},`${p===1440?'2K':p+'p'} · ${Math.ceil(p*16/9)}×${p}${p===720?' · '+t('defaultCap'):''}`)))),
+            status==='error' ? h('div',{role:'alert'},t('capError'),h('button',{type:'button',onClick:()=>sync()},t('retry'))) : h('small',null,t('capHint')))
         }
 
         function Projects() {
@@ -123,6 +145,10 @@ window.__ModuleLoader__.load({
               .bb-mcp section{max-width:720px;margin:auto;overflow-wrap:anywhere}
               .bb-mcp header,.bb-mcp button{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
               .bb-mcp header{justify-content:space-between}
+              .bb-limit{margin:20px 0;padding-bottom:16px;border-bottom:1px solid var(--dsw-alias-border-l1)}
+              .bb-limit label,.bb-limit [role=alert]{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}
+              .bb-limit select{max-width:100%;padding:7px 10px;font:inherit;color:inherit;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);border-radius:8px;cursor:pointer}
+              .bb-limit small{display:block;margin-top:6px}
               .bb-mcp h1{font-size:22px;font-weight:500;margin:0}
               .bb-mcp h2{font-size:14px;font-weight:500;margin:28px 0 8px}
               .bb-mcp button{font:inherit;color:inherit;text-align:left;padding:12px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);border-radius:10px;cursor:pointer}
@@ -141,6 +167,7 @@ window.__ModuleLoader__.load({
             `),
             h('section', null,
               h('header', null, h('h1', null, title), h('button', { type: 'button', disabled: busy, onClick: () => update() }, t('refresh'))),
+              h(GifLimit),
               error && h('p', { role: 'alert' }, t(error)),
               snapshot?.hidden && h('p', { role: 'status' }, t('hidden')),
               !snapshot && busy && h('progress', { 'aria-label': t('open') }),

@@ -110,7 +110,7 @@ function opaqueFace(face, cache) {
     return true
   } catch { return false }
 }
-function collectBoxes(elements, firstGenerated = 0) {
+function collectBoxes(elements, firstGenerated = 0, boundsOnly = false) {
   const cubes = elements.filter((element) => element.type === 'cube')
   const oldCount = elements.slice(0, firstGenerated).filter(element => element.type === 'cube').length
   const opacity = new Map()
@@ -159,6 +159,7 @@ function collectBoxes(elements, firstGenerated = 0) {
       const extent = center.map((_, i) => axes.reduce((sum, axis, j) => sum + Math.abs(axis[i])*half[j], 0))
       const box = { name: `${name}#${cube.uuid ?? index + 1}`, center, axes, half, extent,
         parent: cube.parent ?? 'root', reliable, generated: index >= oldCount }
+      if (boundsOnly) return {cube, min:center.map((v,i)=>v-extent[i]), max:center.map((v,i)=>v+extent[i])}
       box.surfaces = FACE_AXES.filter(({axis,face}) => cube.faces?.[face] && cube.faces[face].texture !== null && half.every((size,i) => axis === i || size > EPSILON)).map(face => ({...face,corners:faceCorners(box,face),normal:scale(axes[face.axis],face.sign)}))
       box.opaque = reliable && solid(cube) && groups.every(solid) && box.surfaces.length === 6 &&
         box.surfaces.every(({ face }) => opaqueFace(cube.faces[face], opacity))
@@ -166,6 +167,9 @@ function collectBoxes(elements, firstGenerated = 0) {
     }),
     notes: [...new Set(notes)],
   }
+}
+export function staticBounds(cubes) {
+  return collectBoxes(cubes, 0, true)
 }
 function cross(a, b) {
   return [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]]
@@ -364,5 +368,6 @@ export function audit(args = {}) {
   if (stats.coplanar) lines.push(relief)
   lines.push(`体积相交候选 ${stats.intersections} 对${crossings.length ? `（含搭接和斜穿），示例：${crossings.slice(0, 5).join('；')}` : '。'}`)
   if (notes.length) lines.push(`复核：${notes.join(' ')}`)
-  return { text: lines.join('\n') }
+  const findings=shown.map(f=>({kind:f.kind,pair:pair(f),separation:f.separation,area:f.area,uncovered:f.uncovered,hidden:f.hidden}))
+  return { text: lines.join('\n'), data:{boxes:boxes.length,near,raw,stats,total,findings,crossings:crossings.slice(0,5),notes} }
 }

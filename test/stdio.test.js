@@ -9,6 +9,39 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { endpointFile, stateDir } from '../core/protocol.js'
 import { awaitReceipt } from '../scripts/await-receipt.js'
+import { call as native } from '../desktop/native.js'
+import {initialTools} from '../core/agent.js'
+import {editSchema} from '../desktop/model.js'
+import {motionSchema} from '../desktop/motion.js'
+import {renderSchema} from '../desktop/render.js'
+
+test('首轮内联参数覆盖完整校验表的嵌套字段、枚举和数组边界',()=>{
+  const tools=initialTools()
+  for(const [name,schema,keys] of [
+    ['bb_edit',editSchema,['groups','cubes','modify','texture','curves']],
+    ['bb_motion',motionSchema,['tracks']],
+    ['bb_render',renderSchema,['visual']],
+  ]) {
+    const fields=tools.find(t=>t.name===name).inputSchema.properties
+    for(const key of keys){
+      const source=schema.properties[key],field=fields[key]
+      const description=field.description+(key==='modify'?fields.cubes.description:'')
+      const tokens=new Set(description.match(/[a-zA-Z_][a-zA-Z_0-9]*/g))
+      function visit(s){
+        for(const [k,v] of Object.entries(s.properties??{})){
+          assert.ok(tokens.has(k),`${name}.${key} 缺少 ${k}`)
+          visit(v)
+        }
+        for(const v of s.enum??[]) if(typeof v==='string') assert.ok(tokens.has(v),`${name}.${key} 缺少 ${v}`)
+        for(const v of s.anyOf??[]) visit(v)
+        if(s.items) visit(s.items)
+      }
+      visit(source)
+      const published=field.anyOf?.[0]??field
+      for(const k of ['type','minItems','maxItems']) assert.equal(published[k],source[k])
+    }
+  }
+})
 
 test('断线后实测脚本仅查询原请求：长代码、图片、工程状态与失败回执可恢复', async t => {
   const root = fs.mkdtempSync(join(os.tmpdir(),'bb-receipt-'))
@@ -27,7 +60,7 @@ test('断线后实测脚本仅查询原请求：长代码、图片、工程状�
       const {request:{id,op}} = JSON.parse(data)
       received.set(id,(received.get(id)??0)+1)
       if(received.get(id)===1) return socket.end()
-      const result = op==='create' ? {text:'已打开',opened:true,image} : op==='call' ? {text:longText,code:true} : {text:'失败详情',error:true}
+      const result = op==='create' ? {text:'已打开',opened:true,image,data:{name:'fixture',names:Array(400).fill('part')}} : op==='call' ? {text:longText,code:true} : {text:'失败详情',error:true}
       socket.end(JSON.stringify({...result,project:'test',revision:'1'}))
     })
   })
@@ -46,6 +79,7 @@ test('断线后实测脚本仅查询原请求：长代码、图片、工程状�
   const created=await run('bb_create',{name:'fixture'})
   assert.equal(created.structuredContent.open,true)
   assert.equal(created.structuredContent.preview,true)
+  assert.equal(created.structuredContent.data.names.length,400)
   assert.equal(created.content[1].data,image)
   const code=await run('bb_call',{name:'third_person',args:{op:'code'}})
   assert.equal(code.content[0].text,`${longText}\n// project=test revision=1`)
@@ -90,17 +124,22 @@ test('stdio 首次直接编辑自动创建标签，拒绝越界路径和覆盖�
   const requests=[]
   const server = net.createServer(socket=>{
     let data=''
-    socket.on('data',chunk=>{
+    socket.on('data',async chunk=>{
       data+=chunk
       if (!data.endsWith('\n')) return
       const {token,request} = JSON.parse(data)
       requests.push(request)
       assert.equal(token,'fixture')
       if(request.op==='create')assert.equal(request.args.plan.cubes.length,2)
-      else if (!['catalog','load','list'].includes(request.op)) assert.equal(request.args.project,'test-project')
+      else if (!['catalog','cem','load','list'].includes(request.op)) assert.equal(request.args.project,'test-project')
       const image=request.op==='create'?fs.readFileSync('preview.png','base64'):undefined
+      if (request.op==='call' && request.args.name==='curve') {
+        const result=await native(request.args,request.owner)
+        return socket.end(JSON.stringify({...result,project:'test-project',revision:'1'}))
+      }
       const code = ['first_person','third_person'].includes(request.args.name) && request.args.args?.op==='code'
-      socket.end(JSON.stringify({project:'test-project',revision:'1',text:code?'class Example {}':'成功',code,image,file:'{"name":"fixture"}'}))
+      const bindSave=request.op==='export' && !request.args.codec
+      socket.end(JSON.stringify({project:'test-project',revision:'1',text:code?'class Example {}':'成功',code,image,bindSave,file:'{"name":"fixture"}'}))
     })
   })
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
@@ -110,10 +149,17 @@ test('stdio 首次直接编辑自动创建标签，拒绝越界路径和覆盖�
   await client.connect(new StdioClientTransport({command:process.execPath,args:['mcp.js','--root',root],env}))
   const call=(name,args)=>client.callTool({name,arguments:args})
   const initial=(await client.listTools()).tools
+  assert.ok(!client.getServerCapabilities().tools.listChanged)
   const guidance=client.getInstructions()
+  assert.match(guidance,/专用操作.*bb_catalog.*禁止逐盒.*strand.*generate.*pendulum/)
+  assert.match(initial.find(t=>t.name==='bb_motion').description,/generate.*gait.*contact.*pendulum.*library.*compose/)
+  assert.match(initial.find(t=>t.name==='bb_edit').description,/pattern.*csg.*strand.*surface.*paint_face.*uv/)
   assert.match(guidance,/灰模.*父子骨链.*轴心.*落点.*bb_call.*controller.*position.*自由摆动用 FK/)
   assert.match(guidance,/约束优先.*bb_catalog\(name="constraint"\).*bb_call.*复制轴只给驱动端打键.*bb_catalog\(name="rig"\).*IK.*bb_render\(rig:true\).*导出游戏 animations 时自动烘焙/)
   assert.equal(initial.find(t=>t.name==='bb_render').inputSchema.properties.rig.anyOf[0].type,'boolean')
+  const renderFields=initial.find(t=>t.name==='bb_render').inputSchema.properties
+  assert.equal(renderFields.armPose,undefined)
+  assert.match(JSON.stringify(renderFields.thirdPerson),/根轨混合/)
   assert.match(initial.find(t=>t.name==='bb_motion').inputSchema.properties.tracks.description,/controller.*position/)
   assert.match(guidance,/bb_catalog\(name="third_person"\).*code.*玩家层/)
   assert.match(guidance,/bb_catalog\(name="curve"\)/)
@@ -134,7 +180,7 @@ test('stdio 首次直接编辑自动创建标签，拒绝越界路径和覆盖�
     assert.ok(r.content[0].text.length>40)
   }
   assert.equal(requests.length,0)
-  assert.equal(initial.length,14)
+  assert.equal(initial.length,15)
   assert.ok(initial.some(t=>t.name==='bb_edit'))
   const invalid=async(name,args,expected)=>{
     const r=await call(name,args)
@@ -171,12 +217,44 @@ test('stdio 首次直接编辑自动创建标签，拒绝越界路径和覆盖�
   assert.equal(draft.content[1].data,fs.readFileSync('preview.png','base64'))
   const receipt=await call('bb_status',{id:requests[0].id})
   assert.equal(receipt.content[0].text,`历史回执 ${requests[0].id}\n成功\nproject=test-project revision=1`)
+  // 仅使用首轮定义构造的请求；绑定后不重新列工具，也不调用帮助或目录。
+  const direct=[
+    ['bb_edit',{revision:'1',cubes:[{name:'a',from:[0,0,0],to:[2,2,2],texture:'skin',faces:{
+      north:{uv:[2,2,4,4]},east:{uv:[0,2,2,4],rotation:90},south:{uv:[6,2,8,4]},west:{uv:[4,2,6,4]},up:{uv:[2,0,4,2]},down:{uv:[4,0,6,2]}
+    }}]}],
+    ['bb_edit',{revision:'2',curves:[
+      {name:'loft',mode:'loft',axis:'y',sections:[{center:[6,0,0],size:[4,4]},{center:[6,4,0],size:[2,2]}]},
+      {name:'disc',mode:'disc',plane:'xz',center:[12,0],radius:2,sides:16,offset:0,depth:1}
+    ],modify:[{name:'a',faces:{north:{texture:'red'}}}]}],
+    ['bb_motion',{revision:'3',name:'wave',tracks:[
+      {controller:'pole',channel:'position',keyframes:[{time:0,value:[0,0,0]},{time:0.4,value:[0,1,0]}]},
+      {bone:'arm',channel:'rotation',keyframes:[{time:0,value:[0,0,0],interpolation:'bezier',handles:{outgoing:[0.25,0.1],incoming:[0.75,0.9]}},{time:0.4,value:[0,0,60],interpolation:'bezier'}]}
+    ]}],
+    ['bb_render',{animation_id:'animation.wave',times:[0.2],visual:{compare:'@rest',trail:{nodes:['arm'],range:[0,0.4],samples:25},onion:{step:0.05,count:2},focus:['arm'],labels:true}}],
+  ]
+  const firstRequest=requests.length
+  for(const [name,args] of direct){
+    const r=await call(name,args)
+    assert.equal(r.isError,false,r.content[0].text)
+    assert.deepEqual(requests.at(-1).args,{...args,project:'test-project'})
+  }
+  assert.deepEqual(requests.slice(firstRequest).map(r=>r.op),['edit','edit','motion','render'])
   assert.equal((await call('bb_attach',{project:'test-project'})).isError,false)
+  const query={name:'curve',args:{op:'sample',mode:'helix',start:[0,0,0],end:[0,8,0],turns:1,radius:2}}
+  const sample=await call('bb_call',query)
+  assert.equal(sample.content.length,1)
+  assert.match(sample.content[0].text,/采样点.*下一页 page=1\n\[2,0,0\]/)
+  assert.doesNotMatch(sample.content[0].text,/"points":/)
+  assert.equal(sample.structuredContent.revision,'1')
+  const raw=await call('bb_call',{...query,raw:true})
+  assert.deepEqual(sample.structuredContent.data,JSON.parse(raw.content[0].text.split('\n')[0]))
+  assert.equal(raw.structuredContent.data,undefined)
   const tools=(await client.listTools()).tools
+  assert.deepEqual(tools,initial,'绑定前后的工具定义应保持一致')
   await invalid('bb_load',{path:'missing.bbmodel'},/path 找不到工程文件.*missing\.bbmodel/)
   await invalid('bb_render',{path:'missing-dir/preview.png'},/path 输出目录不存在.*missing-dir/)
   const samples={bb_list:{},bb_create:{name:'fixture',plan:{cubes:[{name:'a',from:[0,0,0],to:[1,1,1]},{name:'b',from:[0,2,0],to:[1,3,1]}]}},
-    bb_attach:{project:'test-project'},bb_inspect:{},bb_audit:{},bb_render:{},bb_catalog:{search:'bounds'},bb_help:{topic:'edit'},
+    bb_cem:{query:'wolf'},bb_attach:{project:'test-project'},bb_inspect:{},bb_audit:{},bb_render:{},bb_catalog:{search:'bounds'},bb_help:{topic:'edit'},
     bb_status:{id:'missing'},bb_export:{path:'roundtrip.bbmodel'},bb_load:{path:'roundtrip.bbmodel'},bb_call:{name:'bounds',revision:'1'},
     bb_edit:{revision:'1',modify:[{name:'a',from:[0,10,-1.8],to:[5,12,1.8]}]},
     bb_motion:{revision:'1',name:'idle',tracks:[{bone:'a',channel:'rotation',keyframes:[{time:0,value:0}]}]}}
@@ -189,7 +267,26 @@ test('stdio 首次直接编辑自动创建标签，拒绝越界路径和覆盖�
     if(name==='bb_status') assert.match(result.content[0].text,/没有此回执/)
     else assert.equal(result.isError,false,name)
   }
+  assert.deepEqual(requests.find(request=>request.op==='cem').args,{query:'wolf'})
+  assert.deepEqual(requests.find(request=>request.op==='load').args,{
+    source:fs.realpathSync(join(root,'roundtrip.bbmodel')),content:'{"name":"fixture"}'
+  })
   const strict=structuredClone(tools.find(t=>t.name==='bb_edit').inputSchema)
+  fs.copyFileSync('preview.png',join(root,'front.png'))
+  const ref=await call('bb_call',{name:'reference',args:{path:'front.png',op:'inspect',rows:[0]}})
+  assert.equal(ref.isError,false,ref.content[0].text)
+  assert.deepEqual(requests.at(-1).args.args,{op:'inspect',rows:[0],image:fs.readFileSync('preview.png','base64')})
+  await invalid('bb_call',{name:'reference',args:{path:'front.png',image:'other'}},/不同时传/)
+  const visual={focus:['blade'],labels:true,onion:{count:1,step:0.1},trail:{nodes:['blade'],samples:12},compare:'@rest'}
+  const beforeInvalid=requests.length
+  await invalid('bb_render',{animation_id:'spin',visual:{...visual,trail:{nodes:['blade'],samples:129}}},/visual.trail.samples.*128/)
+  await invalid('bb_edit',{revision:'1',curves:[{name:'bad',mode:'loft',sections:[{center:[0,0,0],size:[1,2,3]},{center:[0,1,0],size:[1,1]}]}]},/sections\[0\].size.*2/)
+  assert.equal(requests.length,beforeInvalid)
+  assert.equal((await call('bb_render',{animation_id:'spin',visual})).isError,false)
+  assert.deepEqual(requests.at(-1).args.visual,visual)
+  const loft={name:'body',mode:'loft',axis:'y',sections:[{center:[0,0,0],size:[2,2]},{center:[0,4,0],size:[1,1]}]}
+  assert.equal((await call('bb_edit',{revision:'1',curves:[loft]})).isError,false)
+  assert.deepEqual(requests.at(-1).args.curves,[loft])
   const dial={mode:'disc',name:'dial',center:[2,4],radius:4,sides:16}
   assert.equal((await call('bb_edit',{revision:'1',curves:[dial]})).isError,false)
   assert.deepEqual(requests.at(-1).args.curves,[dial])
@@ -225,7 +322,10 @@ test('stdio 首次直接编辑自动创建标签，拒绝越界路径和覆盖�
   const out=await call('bb_export',args)
   assert.doesNotMatch(out.content[0].text,/fixture/)
   assert.equal(JSON.parse(fs.readFileSync(join(root,args.path))).name,'fixture')
+  assert.equal(requests.at(-1).op,'saved')
+  assert.deepEqual(requests.at(-1).args,{project:'test-project',exportId:requests.at(-2).id,path:join(fs.realpathSync(root),args.path)})
   await invalid('bb_export',args,/文件已存在.*test\.bbmodel/)
+  assert.equal(requests.at(-1).op,'export')
   const java = {path:'MappedItemRenderer.java',codec:'first_person_java'}
   await invalid('bb_export',{...java,path:'wrong.java'},/MappedItemRenderer/)
   await invalid('bb_export',{...java,path:'../MappedItemRenderer.java'},/工作区/)
@@ -244,6 +344,13 @@ test('stdio 首次直接编辑自动创建标签，拒绝越界路径和覆盖�
   assert.equal(requests.at(-1).args.firstPerson,true)
   assert.equal((await call('bb_render',{thirdPerson:true})).isError,false)
   assert.equal(requests.at(-1).args.thirdPerson,true)
+  for (const hand of ['main','off','both']) {
+    assert.equal((await call('bb_render',{firstPerson:true,thirdPerson:true,hand,mainArm:'left'})).isError,false)
+    assert.equal(requests.at(-1).args.hand,hand)
+    assert.equal(requests.at(-1).args.mainArm,'left')
+  }
+  await invalid('bb_render',{firstPerson:true,hand:'left'},/hand.*main.*off.*both/)
+  await invalid('bb_render',{thirdPerson:true,mainArm:'off'},/mainArm.*right.*left/)
   assert.equal((await call('bb_render',{rig:true})).isError,false)
   assert.equal(requests.at(-1).args.rig,true)
 })

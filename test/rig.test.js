@@ -66,8 +66,8 @@ test('rig 和桌面共用同一创建入口，可查 UUID 引用、改极点和�
   registerExtensions({add:(name,help,run)=>ops[name]=run});
   assert.equal(ops.rig, editRig);
   const result = ops.rig({items:[{...grip, pole:'elbow',lock_ik_target_rotation:true}, {type:'ik',name:'elbow',origin:[4,5,6]}]});
-  assert.deepEqual(JSON.parse(result.text), [['grip','id-1'],['elbow','id-2']]);
-  const [control, pole] = JSON.parse(editRig().text);
+  assert.deepEqual(result.data, [['grip','id-1'],['elbow','id-2']]);
+  const [control, pole] = editRig().data;
   assert.deepEqual(control,['null_object','grip','id-1','g0',[1,2,3],[1,2,3],{
     target:'g3',source:'g1',pole:'id-2',lock_ik_target_rotation:true
   }]);
@@ -132,7 +132,7 @@ test('objects 观察中间祖先、控制器和极点的父级，按整批最终
   assert.equal(state.reverted,4);
   assert.equal(state.finished,1);
   const result=await objects({id:'lower',parent:'root'},{id:'hand',parent:'upper'});
-  assert.deepEqual(JSON.parse(result.text),['g2','g3']);
+  assert.deepEqual(result.data,['g2','g3']);
   assert.equal(lower.parent,'root');
   assert.equal(Group.all[3].parent,upper);
 });

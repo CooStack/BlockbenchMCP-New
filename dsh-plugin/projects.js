@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { send } from '../core/transport.js'
+import { gifCap } from '../core/gif-cap.js'
 
 function failure(code) {
   return { ok: false, error: { code, message: code, details: {} } }
@@ -35,6 +36,12 @@ export const projectRoute = {
 }
 
 export async function projectRpc(method, payload, signal, transport = send) {
+  if (method==='gifCap') {
+    try {
+      signal.throwIfAborted()
+      return {ok:true,value:gifCap(process.env,payload.value)}
+    } catch { return failure('capFailed') }
+  }
   if (!['list','focus','preview'].includes(method)) return failure('invalid')
   const project = payload?.project
   if (method !== 'list' && (typeof project !== 'string' || !project)) return failure('invalid')

@@ -45,11 +45,13 @@ async function launchIfStopped() {
 
 function summary(result, deferred) {
   const value = { text: result.text.slice(0, 2048) };
-  for (const key of ['error', 'partial', 'closed', 'opened', 'code', 'project', 'revision', 'file']) {
+  for (const key of ['error', 'partial', 'closed', 'opened', 'code', 'project', 'revision', 'file', 'truncated']) {
     if (['boolean', 'number', 'string'].includes(typeof result[key]) && String(result[key]).length <= 4096) value[key] = result[key];
   }
   if (deferred) value.deferred = true;
-  if (result.text.length > value.text.length || (deferred && (result.image || result.images?.length))) value.abbreviated = true;
+  if (result.data!==undefined && JSON.stringify(result.data).length<=2048) value.data = result.data;
+  if (result.text.length > value.text.length || (result.data!==undefined && value.data===undefined) ||
+      (deferred && (result.image || result.images?.length))) value.abbreviated = true;
   return value;
 }
 
@@ -81,7 +83,7 @@ export function createQueue({ owner, send, dir, onResult, launch = startBlockben
     const receipt = summary(result, true);
     receipt.text = result.text;
     delete receipt.abbreviated;
-    for (const key of ['image','images','mimeType']) if (result[key]) receipt[key] = result[key];
+    for (const key of ['image','images','mimeType','data']) if (result[key]!==undefined) receipt[key] = result[key];
     const entries = [{ id, receipt }];
     let bytes = Buffer.byteLength(JSON.stringify(entries));
     const known = new Set(state.completed.map(item => item.id));

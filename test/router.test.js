@@ -11,11 +11,14 @@ function fixture() {
     existsSync: path => files.has(path),
     readFileSync: path => files.get(path),
     mkdirSync() {},
-    writeFileSync: (path, body) => files.set(path, body),
+    writeFileSync(path, body, options) {
+      if (options?.flag==='wx' && files.has(path)) throw Object.assign(Error('exists'),{code:'EEXIST'})
+      files.set(path, body)
+    },
     renameSync: (from, to) => files.set(to, files.get(from))
   }
   function create(format, uuid = crypto.randomUUID()) {
-    const project = { uuid, format, elements: [], select() { globalThis.Project = this } }
+    const project = { uuid, format, elements: [], save_path: '', saved: true, select() { globalThis.Project = this } }
     ModelProject.all.push(project)
     project.select()
     return true
@@ -33,21 +36,74 @@ function fixture() {
     async edit(args) {
       await new Promise(resolve => setImmediate(resolve))
       Project.elements.push({ name: args.name })
+      Project.saved = false
       return { text: 'ok' }
     },
     audit() { throw Error('故障') },
     call() { throw Error('不应执行原生调用') },
     render() { return { text: 'image', image: 'pixels' } }
   }
-  const boot = () => createRouter({ fs, dir: 'fixture', handlers })
+  let dispose
+  const boot = () => createRouter({ fs, dir: 'fixture', handlers, onDispose:fn=>{dispose=fn} })
   let route = boot()
   return {
-    handlers,
+    handlers, files, fs,
     call: (owner, op, args, id = crypto.randomUUID()) => route({ owner, op, args, id }),
-    restart() { ModelProject.all = []; globalThis.Project = null; route = boot() },
+    restart({ keepTabs = false, legacy = false } = {}) {
+      dispose?.()
+      if (!keepTabs) { ModelProject.all = []; globalThis.Project = null }
+      if (legacy) {
+        const state = JSON.parse(files.get('fixture/router-state.json'))
+        for (const record of Object.values(state.projects)) delete record.savePath
+        files.set('fixture/router-state.json', JSON.stringify(state))
+      }
+      route = boot()
+    },
     stored: () => files.get('fixture/router-state.json')
   }
 }
+
+test('context 直接捕获手改，并在只读查询和写入间串联增量；预演不能绕过版本检查',async()=>{
+  const {call,handlers}=fixture()
+  handlers.call=native
+  const {project}=await call('a','create',{name:'journal'})
+  const query=since=>call('a','call',{project,name:'context',args:{since}})
+  Project.elements.push({name:'box',uuid:'user'})
+  const changed=await query('1')
+  assert.equal(changed.revision,'2')
+  assert.deepEqual(changed.data.items.map(r=>[r.uuid,r.change]),[['user','add']])
+  assert.deepEqual((await query('1')).data,changed.data)
+  for(const [name,args] of [['transaction',{op:'apply'}],['csg',{apply:1}],['spatial',{apply:true}],['uv',{op:'pack'}],['generate',{op:'apply'}],['feature',{op:'detach'}]]){
+    const out=await call('a','call',{name,args,project})
+    assert.equal(out.data?.code,'REVISION_REQUIRED',out.text)
+  }
+  await call('a','edit',{project,revision:'2',name:'added',preview:false})
+  assert.deepEqual((await query('1')).data.items.map(r=>r.revision),['2','3'])
+})
+
+test('工程查询只展示当前页；UV、同名对象与动画跨页仍带完整上下文', async () => {
+  const {call}=fixture()
+  const {project}=await call('a','create',{name:'paged'})
+  const view=(section,opts={})=>call('a','inspect',{project,section,...opts})
+  Project.elements=Array.from({length:28},(_,i)=>({type:'cube',name:'leg',uuid:`id-${i}`,parent:{name:'frame',uuid:'frame-id'},from:[0,1,2],to:[3,4,5],origin:[0,0,0],rotation:[0,0,0],inflate:0,
+    faces:{north:{texture:'skin',uv:[4,3,2,1]},up:{texture:i?'skin':'trim',uv:[1,2,3,4],rotation:90}}}))
+  assert.match((await view('summary')).text,/另 4 项.*offset=24/)
+  const page=await view('elements',{filter:'LEG',offset:2,limit:2})
+  assert.match(page.text,/下一页 offset=4/)
+  assert.match(page.text,/共用 type=cube origin=\[0,0,0\] rotation=\[0,0,0\] inflate=0/)
+  assert.equal(page.data.items[1].parentUUID,'frame-id')
+  assert.deepEqual(page.data.items.map(i=>i.uuid),['id-2','id-3'])
+  assert.equal((await view('elements',{offset:28})).data.next,null)
+  const uv=await view('uv',{limit:2})
+  assert.match(uv.text,/north=\[4,3,2,1\]:skin up=\[1,2,3,4\]:trim@90°/)
+  assert.match(uv.text,/texture=skin north=\[4,3,2,1\] up=\[1,2,3,4\]@90°/)
+  assert.equal(uv.data.items[0].faces[1].rotation,90)
+  Project.animations=[{name:'walk',uuid:'a',length:1,loop:'once',animators:{leg:{name:'leg',keyframes:[0,0.5,1].map(time=>({channel:'rotation',time,interpolation:'linear',data_points:[{x:'-2.300',y:'0',z:'q.life_time * 2'}]}))}}}]
+  const keys=await view('animations',{offset:2,limit:2})
+  assert.equal(keys.text.match(/walk \/ leg \/ rotation/g).length,1)
+  assert.match(keys.text,/0.5s \[-2.300,0,"q.life_time \* 2"\]/)
+  assert.equal(keys.data.items[1].values[0][0],'-2.300')
+})
 
 test('绑定与撤销需正确版本；查询、生成、侧栏只读；重复回执复用专用视角；截图失败不重复提交', async () => {
   const { call, handlers } = fixture()
@@ -72,10 +128,11 @@ test('绑定与撤销需正确版本；查询、生成、侧栏只读；重复�
   assert.equal((await call('a','call',bind,'bind')).image,'perspective')
   assert.equal((await call('a','list',{})).projects[0].firstPerson,true)
   assert.equal((await call('panel','preview',{project,firstPerson:true})).image,'perspective')
-  const pair={firstPerson:true,thirdPerson:true,columns:1}
-  assert.deepEqual(frames,[pair,{firstPerson:true}])
+  const pair={firstPerson:true,hand:'both'}
+  assert.match(bound.text,/仅回传第一人称.*driver/)
+  assert.deepEqual(frames,[pair,{firstPerson:true,hand:'both'}])
   assert.equal((await call('panel','preview',{project,thirdPerson:true})).image,'perspective')
-  assert.deepEqual(frames.at(-1),{thirdPerson:true,width:512,height:512})
+  assert.deepEqual(frames.at(-1),{thirdPerson:true,hand:'both',width:512,height:512})
   const java=await call('a','call',{...opts,args:{op:'code'}})
   const output=await call('a','export',{project,codec:'first_person_java'})
   assert.equal(output.file,java.text)
@@ -83,7 +140,8 @@ test('绑定与撤销需正确版本；查询、生成、侧栏只读；重复�
   assert.equal(java.revision,bound.revision)
   const third={project,name:'third_person'}
   const info=await call('a','call',{...third,args:{op:'show'}})
-  assert.equal(JSON.parse(info.text).right.bone,'arm')
+  assert.equal(info.data.right.bone,'arm')
+  assert.match(info.text,/right: .*bone=arm/)
   assert.equal(info.revision,bound.revision)
   assert.equal((await call('a','call',{...third,args:{op:'code'}})).text,java.text)
   assert.equal((await call('a','export',{project,codec:'third_person_java'})).file,java.text)
@@ -95,6 +153,7 @@ test('绑定与撤销需正确版本；查询、生成、侧栏只读；重复�
   assert.equal((await call('a','call',adjust)).error,true)
   assert.equal(Project[mappingKey].thirdAdjust,undefined)
   const calibrated=await call('a','call',{...adjust,revision:bound.revision})
+  assert.deepEqual(frames.at(-1),pair)
   assert.notEqual(calibrated.revision,bound.revision)
   assert.equal(Project[mappingKey].thirdAdjust.scale,0.8)
   assert.equal(Project[mappingKey].firstAdjust,undefined)
@@ -106,7 +165,7 @@ test('绑定与撤销需正确版本；查询、生成、侧栏只读；重复�
   handlers.render=args=>{frames.push(args);throw Error('mock')}
   const result=await call('a','motion',{project,revision:calibrated.revision},'m')
   assert.match(result.text,/编辑已提交，第一人称预览失败/)
-  assert.deepEqual(frames.at(-1),{firstPerson:true,animation_id:'test',times:[0,1]})
+  assert.deepEqual(frames.at(-1),{firstPerson:true,hand:'both',animation_id:'test',times:[0,1]})
   await call('a','motion',{project,revision:calibrated.revision},'m')
   assert.equal(writes,1)
   const clear={...opts,args:{op:'clear'}}
@@ -414,6 +473,252 @@ test('按源文件去重空模型，重命名后也不能再导入',async()=>{
   assert.equal(ModelProject.all.length,1)
 })
 
+const sourceModel = {meta:{model_format:'free',format_version:'5.0'},name:'原工程',elements:[]}
+const sourcePath = 'D:\\工作区\\已有工程.bbmodel'
+
+test('文件工程打开即为已保存，编辑后沿用原路径，独立导出不改变保存位置',async()=>{
+  const {call}=fixture()
+  const parse=Codecs.project.parse
+  Codecs.project.parse=(model,path)=>{
+    assert.equal(model.editor_state,undefined)
+    assert.equal(Project.save_path,'')
+    assert.equal(path,'')
+    parse(model)
+  }
+  const content=JSON.stringify({...sourceModel,editor_state:{save_path:'wrong.bbmodel',saved:false}})
+  const opened=await call('a','load',{source:sourcePath,content})
+  assert.equal(opened.error,undefined,opened.text)
+  assert.equal(Project.save_path,sourcePath)
+  assert.equal(Project.saved,true)
+  const edited=await call('a','edit',{...opened,name:'cube',preview:false})
+  assert.equal(edited.error,undefined,edited.text)
+  assert.equal(Project.saved,false)
+  assert.ok((await call('a','export',{...edited,path:'copy.bbmodel'})).file)
+  assert.equal(Project.save_path,sourcePath)
+  assert.equal(Project.saved,false)
+})
+
+test('重启恢复未保存内容，沿用最后记录的原生保存路径',async()=>{
+  const {call,restart}=fixture()
+  const opened=await call('a','load',{source:sourcePath,content:JSON.stringify(sourceModel)})
+  const saveAs='D:\\工作区\\新版.bbmodel'
+  Project.save_path=saveAs
+  assert.equal((await call('a','inspect',opened)).revision,opened.revision)
+  restart()
+  assert.equal((await call('a','attach',opened)).project,opened.project)
+  assert.equal(Project.save_path,saveAs)
+  assert.equal(Project.saved,false)
+  await call('a','edit',{...opened,name:'unsaved',preview:false})
+  restart()
+  assert.equal((await call('a','attach',opened)).project,opened.project)
+  assert.equal(Project.save_path,saveAs)
+  assert.equal(Project.saved,false)
+  assert.deepEqual(Project.elements,[{name:'unsaved'}])
+})
+
+test('旧快照可补回导入路径，插件重载不清除未保存状态，也不覆盖用户选的新路径',async()=>{
+  const {call,restart}=fixture()
+  const opened=await call('a','load',{source:sourcePath,content:JSON.stringify(sourceModel)})
+  Project.saved=false
+  Project.save_path=''
+  restart({keepTabs:true,legacy:true})
+  assert.equal(Project.save_path,sourcePath)
+  assert.equal(Project.saved,false)
+  Project.save_path='D:\\工作区\\用户另存.bbmodel'
+  restart({keepTabs:true,legacy:true})
+  assert.equal(Project.save_path,'D:\\工作区\\用户另存.bbmodel')
+  restart({legacy:true})
+  assert.equal((await call('a','attach',opened)).project,opened.project)
+  assert.equal(Project.save_path,sourcePath)
+  assert.equal(Project.saved,false)
+})
+
+test('旧导入标签补回路径时不与已打开的原文件标签共享保存位置',async()=>{
+  const {call,restart}=fixture()
+  await call('a','load',{source:sourcePath,content:JSON.stringify(sourceModel)})
+  const imported=Project
+  imported.save_path=''
+  newProject(Formats.free)
+  Project.save_path=sourcePath
+  restart({keepTabs:true,legacy:true})
+  assert.equal(imported.save_path,'')
+  assert.equal(Project.save_path,sourcePath)
+})
+
+test('无来源导入不接管路径；智能体创建的工程有独立的默认文件，重启可继续保存',async()=>{
+  const {call,restart,files}=fixture()
+  const imported=await call('a','load',{content:JSON.stringify({...sourceModel,editor_state:{save_path:sourcePath}})})
+  assert.equal(imported.error,undefined,imported.text)
+  assert.equal(Project.save_path,'')
+  assert.equal(Project.saved,false)
+  const draft=await call('a','create',{name:'new-draft',plan:{name:'cube'},preview:false})
+  const path=Project.save_path
+  assert.equal(path,`fixture/drafts/${draft.project}/new-draft.bbmodel`)
+  assert.deepEqual(JSON.parse(files.get(path)).elements,[{name:'cube'}])
+  assert.equal(Project.saved,true)
+  assert.ok(draft.text.includes(path))
+  restart()
+  await call('a','attach',draft)
+  assert.equal(Project.save_path,path)
+  assert.equal(Project.saved,false)
+})
+
+test('仅接管智能体旧草稿；路径冲突不覆盖、文件名不能越界、热重载不丢手改',async()=>{
+  const {call,restart,files}=fixture()
+  const created=await call('a','create',{name:'../恶意:路径/文件.bbmodel'})
+  const original=Project.save_path
+  assert.equal(original,`fixture/drafts/${created.project}/.._恶意_路径_文件.bbmodel`)
+  files.set(original,'已有文件')
+  const agent=Project
+  agent.save_path=''
+  agent.saved=false
+  newProject(Formats.free)
+  const manual=Project
+  manual.name='manual'
+  await call('a','attach',{project:manual.uuid})
+  restart({keepTabs:true,legacy:true})
+  assert.equal(manual.save_path,'')
+  assert.equal(agent.saved,false)
+  assert.equal(agent.save_path,original.replace('.bbmodel','-1.bbmodel'))
+  assert.equal(files.get(original),'已有文件')
+  agent.save_path=sourcePath
+  restart({keepTabs:true})
+  assert.equal(agent.save_path,sourcePath)
+})
+
+test('工程导出在文件落盘后切换原位保存路径，保留手动另存和导出后新修改',async()=>{
+  const {call,files,restart}=fixture()
+  const draft=await call('a','create',{name:'draft'})
+  const original=Project.save_path
+  const edited=await call('a','edit',{...draft,name:'cube'})
+  const send=id=>call('a','export',{project:draft.project,path:'work.bbmodel'},id)
+  const confirm=(exportId,owner='a')=>call(owner,'saved',{project:draft.project,path:sourcePath,exportId})
+  const result=await send('export')
+  assert.equal(result.bindSave,true)
+  assert.equal(Project.save_path,original)
+  assert.equal(Project.saved,false)
+  assert.ok((await confirm('export','b')).error)
+  files.set(sourcePath,'旧文件')
+  assert.ok((await confirm('export')).error)
+  assert.equal(Project.save_path,original)
+  files.set(sourcePath,(await send('raced')).file)
+  Project.elements.push({name:'手改'})
+  assert.ok((await confirm('raced')).error)
+  assert.equal(Project.saved,false)
+  Project.elements.pop()
+  files.set(sourcePath,(await send('final')).file)
+  assert.equal((await confirm('final')).error,undefined)
+  assert.equal(Project.saved,true)
+  assert.equal(Project.save_path,sourcePath)
+  assert.equal((await call('a','inspect',edited)).revision,edited.revision)
+  restart()
+  await call('a','attach',edited)
+  assert.equal(Project.save_path,sourcePath)
+  await send('later')
+  Project.save_path='manual.bbmodel'
+  assert.ok((await confirm('later')).error)
+  assert.equal((await send('copy')).bindSave,undefined)
+  assert.equal(Project.save_path,'manual.bbmodel')
+})
+
+test('外置动画和内嵌贴图获得真实的默认文件，显式动画导出不改工程路径或用户的动画路径',async()=>{
+  const {call,files,handlers}=fixture()
+  Formats.free.animation_files=true
+  Formats.free.animation_codec={multiple_per_file:true,compileFile:clips=>({animations:clips.map(c=>c.name)})}
+  const compile=Codecs.project.compile
+  Codecs.project.compile=()=>({...compile(),textures:Project.textures?.map(({name,path,saved})=>({name,relative_path:path,saved})),
+    animations:Project.animations?.map(({name,path})=>({name,path}))})
+  const initial=await call('a','create',{name:'bundle'})
+  const model=Project.save_path
+  const linked={name:'manual',path:'user.json'}
+  Project.animations=[linked]
+  const current=await call('a','inspect',initial)
+  handlers.motion=({name})=>{
+    Project.animations.push({name,path:''})
+    Project.textures??=[{name:'skin',internal:true,getDataURL:()=> 'data:image/png;base64,YWJj'}]
+    Project.saved=false
+    return {text:'ok'}
+  }
+  const first=await call('a','motion',{...current,name:'idle'})
+  assert.equal(first.error,undefined,first.text)
+  const path=Project.animations[1].path
+  assert.deepEqual(JSON.parse(files.get(path)).animations,['idle'])
+  assert.equal(files.get(Project.textures[0].path),'YWJj')
+  const second=await call('a','motion',{...first,name:'attack'})
+  assert.equal(second.error,undefined,second.text)
+  assert.equal(Project.animations[2].path,path)
+  assert.equal(Project.animations[2].saved,false)
+  assert.doesNotMatch((await call('a','export',second)).file,/drafts|relative_path/)
+  const out=await call('a','export',{...second,codec:'animations',path:'work.json'},'anim')
+  files.set('work.json',out.file)
+  assert.equal((await call('a','saved',{project:initial.project,exportId:'anim',path:'work.json'})).error,undefined)
+  assert.deepEqual(Project.animations.map(c=>c.path),['user.json','work.json','work.json'])
+  assert.equal(Project.save_path,model)
+  assert.equal(Project.saved,false)
+})
+
+test('默认文件写入失败仍保留可编辑工程和未保存提示',async()=>{
+  const {call,fs}=fixture()
+  const write=fs.writeFileSync
+  fs.writeFileSync=(path,...args)=>{
+    if(path.endsWith('.bbmodel')) throw Error('只读')
+    write(path,...args)
+  }
+  const draft=await call('a','create',{name:'draft',plan:{name:'part'}})
+  assert.match(draft.text,/设置默认保存位置失败.*只读/)
+  assert.equal(Project.save_path,'')
+  assert.equal(Project.saved,false)
+  assert.equal(Project.elements[0].name,'part')
+})
+
+test('重载不抢焦点，切回旧标签时才生成它的外置动画文件，卸载后移除监听',async()=>{
+  const {call,restart,files}=fixture()
+  let select
+  Blockbench.on=(event,fn)=>{
+    assert.equal(event,'select_project')
+    assert.equal(select,undefined)
+    select=fn
+    return {delete(){select=undefined}}
+  }
+  await call('a','create',{name:'background'})
+  const bg=Project
+  bg.save_path=''
+  bg.saved=false
+  bg.animations=[{name:'idle',path:''}]
+  bg.format.animation_files=true
+  bg.format.animation_codec={multiple_per_file:true,compileFile:()=>({tab:Project.name})}
+  newProject(Formats.free)
+  const current=Project
+  restart({keepTabs:true,legacy:true})
+  assert.equal(Project,current)
+  assert.equal(bg.animations[0].path,'')
+  bg.select()
+  select({project:bg})
+  assert.deepEqual(JSON.parse(files.get(bg.animations[0].path)),{tab:'background'})
+  assert.equal(bg.saved,false)
+  restart({keepTabs:true})
+})
+
+test('关闭仅限独占草稿及已核验导出文件，手动另存到草稿目录也不接管',async()=>{
+  const {call,files}=fixture()
+  const p=await call('a','create',{name:'auto'})
+  const close=(draft,name)=>call('a','call',{...draft,shared:true,name:'close_draft',args:{name,confirm:draft.project}})
+  Project.close=()=>ModelProject.all.pop()
+  assert.equal((await close(p,'auto')).closed,true)
+  const q=await call('a','create',{name:'exported'})
+  Project.close=()=>ModelProject.all.pop()
+  files.set(sourcePath,(await call('a','export',{...q,path:'example.bbmodel'},'exp')).file)
+  await call('a','saved',{project:q.project,path:sourcePath,exportId:'exp'})
+  Project.saved=false
+  assert.ok((await close(q,'exported')).error)
+  Project.saved=true
+  assert.equal((await close(q,'exported')).closed,true)
+  const r=await call('a','create',{name:'moved'})
+  Project.save_path=Project.save_path.replace('moved.bbmodel','手动.bbmodel')
+  assert.equal((await call('a','export',{...r,path:'copy.bbmodel'})).bindSave,undefined)
+  assert.match((await close(r,'moved')).text,/仅限/)
+})
+
 test('每种写入和重复回执都显示同一前台标签，不能切换时不执行',async()=>{
   const {call,handlers}=fixture()
   const a=await call('a','create',{name:'target'})
@@ -521,10 +826,13 @@ test('同项目并行写和用户手改触发版本冲突', async () => {
   const [ok, conflict] = await Promise.all([call('a', 'edit', a), call('b', 'edit', b)])
   assert.equal(conflict.error, true)
   assert.match(conflict.text,/版本冲突.*收到 1，当前 2.*bb_inspect/)
+  assert.equal(conflict.data.code,'REVISION_MISMATCH')
+  assert.equal(conflict.data.written,false)
   Project.elements.push({ name: 'manual' })
   const external=await call('b', 'edit', ok)
   assert.equal(external.error, true)
   assert.match(external.text,/bb_inspect.*elements/)
+  assert.equal(external.data.field,'elements')
   assert.equal(Project.elements.length, 2)
   assert.equal((await call('b', 'inspect', b)).revision, '3')
 })

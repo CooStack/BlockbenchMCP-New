@@ -275,7 +275,7 @@ test('属性随工程保存和重载，批量替换和删除都能撤销重做�
     changeConstraints({items:[item]})
     const [rule] = listConstraints()
     rule.offset[1] = 45
-    assert.equal(JSON.parse(changeConstraints().text)[0].offset[1], 0)
+    assert.equal(changeConstraints().data[0].offset[1], 0)
     const save = {}
     events.get('create_undo_save')({aspects:history[0],save})
     changeConstraints({items:[{...rule,ratio:-2}]})

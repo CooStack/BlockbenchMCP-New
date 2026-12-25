@@ -2,19 +2,45 @@ import { armMatrix, blocks, correctionMatrix, units } from './first-person.js'
 import { thirdPersonCode } from './third-person-code.js'
 import { headHeight } from './third-person.js'
 import { mappingTarget as supported } from './mapping-help.js'
+import { resolveViewAnimation } from './view-animation.js'
+
+// 生成时按预览的同一规则解析；只为有视角后缀的动作生成分支。
+function animationCases(animations) {
+  const variants = new Map()
+  for (const clip of animations) {
+    if (/\.(fp|tp)$/.test(clip.name)) variants.set(clip.name.slice(0, -3), clip)
+  }
+  const literal = JSON.stringify
+  return Array.from(variants, ([base, clip]) => {
+    const fp = literal(resolveViewAnimation(animations, clip, 'fp')?.name ?? null)
+    const tp = literal(resolveViewAnimation(animations, clip, 'tp')?.name ?? null)
+    const shared = animations.some(item => item.name === base) ? literal(base) : 'null'
+    const other = tp === shared ? shared : `third ? ${tp} : ${shared}`
+    return `            case ${literal(base)} -> ${fp === shared ? other : `first ? ${fp} : ${other}`};\n`
+  }).join('')
+}
 
 function javaMatrix(values) {
   const rows = [0, 4, 8, 12].map(i => values.slice(i, i + 4).map(n => `${n}F`).join(', '))
   return `new Matrix4f(\n                ${rows.join(',\n                ')})`
 }
 
-export function mappingCode({ config, arms, view, bindSpan }, options = {}) {
+export function mappingCode({ config, arms, view, bindSpan, project }, options = {}) {
   const target = { ...supported }
   for (const [key, value] of Object.entries(options)) {
     if (!Object.hasOwn(supported, key) || typeof value !== 'string' || !/^[\w.+-]{1,64}$/.test(value)) throw Error(`目标参数 ${key} 无效，请用 minecraft、loader、mappings、geckolib 版本或标识字符串`)
     target[key] = value.toLowerCase()
   }
   const root = blocks(view)
+  const cases = animationCases(project?.animations ?? [])
+  const fallback = '(fp && !first || tp && !third) ? null : action'
+  const selection = `        if (action == null || action.isEmpty()) return null;
+        boolean fp = action.endsWith(".fp");
+        boolean tp = action.endsWith(".tp");
+${cases ? `        String base = fp || tp ? action.substring(0, action.length() - 3) : action;
+        return switch (base) {
+${cases}            default -> ${fallback};
+        };` : `        return ${fallback};`}`
   const first = config.firstAdjust && blocks(correctionMatrix(config.firstAdjust))
   const third = config.thirdAdjust && blocks(correctionMatrix(config.thirdAdjust))
   const span = arms.length === 2 ? Math.fround(bindSpan / units) : undefined
@@ -25,9 +51,14 @@ export function mappingCode({ config, arms, view, bindSpan }, options = {}) {
   }))
   if (Object.keys(supported).some(k => target[k] !== supported[k])) {
     return `接入伪代码（未适配目标 ${JSON.stringify(target)}，非 Java 源码）
+第三人称为通用玩家层模板，不含工程的根轨混合。需沿用实际驱动，勿直接覆盖现有玩家层。
 矩阵按列存储，列向量，单位格；+X 右、+Y 上、-Z 前。Geo 模型按 Blockbench 轴向解码。
 view = ${JSON.stringify(root)}
 arms = ${JSON.stringify(parts)}
+在物品控制器中按实际绘制上下文选择动作：仅第一人称持物时 first=true，仅第三人称持物时 third=true，其他显示位两者均为 false。只回退到同名共享动作。动作时钟由调用方同步。
+animationName(action, first, third):
+${selection}
+返回 null 时停止该视角的控制器（PlayState.STOP），仅有片段名时才调用 thenPlay。
 所有视角：只跳过 arms 中同名骨的直属灰模盒；继续采样轨道和遍历子骨。以下 B、A 每帧在控制器混合完成后计算，两个分支独立。
 B(arm) = 从根到 arm.name 逐骨累乘(平移、移到轴、旋转、缩放、移回) * T(本骨绝对轴点 / ${units})。相当于逐骨 prepMatrixForBone，最后 translateToPivotPoint 一次。缺骨、本骨隐藏或父级隐藏子骨时跳过该臂。
 A(arm) = B(arm) * (持有者细臂 ? arm.slim : arm.wide)。仅原版手臂需要的轴翻转和掌心偏移已包含在这两个矩阵中。
@@ -58,7 +89,7 @@ ${parts.length === 2 ? `    辅助侧且双臂有效时，先拟合双手：A = 
     当 a·b < -0.999999 时改用 180° 旋转，轴为 normalize(|a.x| > |a.z| ? (-a.y,a.x,0) : (0,-a.z,a.y))。
     arm.pose = T(肩) * Q * R；仅 ${config.primary} 侧令 root = T(arm.pose * 点(掌) - 目标) * root。两臂均为原长直臂。
   每个顶层骨用 P * root 画一次，子骨继承。物品提交后以 P * arm.pose 画姿态清零、缩放为 1 的同侧真手${config.sleeves ? '和玩家已开启的袖层' : '，不画袖层'}。finally 或玩家绘制结束时恢复可见性、姿态、栈和接管标记。
-  同姿态站姿验算：third_person 的 show.thirdPerson.itemRoot 对照 root，arms[].matrix 对照 arm.pose，均不含 P。`
+  接入实际根轨混合后再用 show.thirdPerson.itemRoot 与 arms[].matrix 校验，不含 P。`
   }
   const proxies = parts.map(p => `"${p.name}".equals(bone.getName())`).join(' || ')
   const calls = parts.map(p => `        drawArm(stack, buffers, light, player, renderer, ${p.side === 'right'},
@@ -97,8 +128,10 @@ import org.joml.Quaternionf;
 import org.joml.Vector3f;
 import software.bernie.geckolib.animatable.GeoAnimatable;
 import software.bernie.geckolib.animatable.client.GeoRenderProvider;
+import software.bernie.geckolib.animation.AnimationState;
 import software.bernie.geckolib.cache.object.BakedGeoModel;
 import software.bernie.geckolib.cache.object.GeoBone;
+import software.bernie.geckolib.constant.DataTickets;
 import software.bernie.geckolib.model.GeoModel;
 import software.bernie.geckolib.renderer.GeoItemRenderer;
 import software.bernie.geckolib.util.RenderUtil;
@@ -116,7 +149,7 @@ import software.bernie.geckolib.util.RenderUtil;
  * }</pre>
  * 绑定 ${config.primary} 物理持物侧；客户端模组构造阶段调用一次 {@code MappedItemRenderer.installThirdPerson(modBus)} 启用第三人称。
  * modBus 是模组事件总线；安装器自行注册玩家层与游戏事件。勿再叠加 translateToHand、物品展示位或渲染第二份物品。
- * 同一站姿和骨姿下，在 solvePlayer 末尾对照 third_person 的 show：thirdRoot 对应 thirdPerson.itemRoot，
+ * 此通用模板不含工程的根轨混合，勿覆盖已有玩家层。接入实际驱动后再对照 show：thirdRoot 对应 thirdPerson.itemRoot，
  * primaryArm${parts.length === 2 ? '、supportArm 依次' : ''}对应 thirdPerson.arms 中的 matrix。均为玩家脚底局部矩阵（列主序、平移为格），不含父栈。
  * 胸甲槽非空${parts.length === 2 ? '或另一手有物品' : ''}时第三人称回退原版。双手第一人称由物品逻辑协调另一槽。其他显示位只隐藏灰模。
  * 参考镜头：垂直 ${config.fov}°，宽高比 ${config.aspect}，近面 0.05 格，预览为${config.slim ? '细' : '宽'}臂。对照时使用相同宽高比和玩家外观。
@@ -139,6 +172,26 @@ public class MappedItemRenderer<T extends Item & GeoAnimatable> extends GeoItemR
                 return renderer;
             }
         };
+    }
+
+    /**
+     * GeoItem 覆写 {@code isPerspectiveAware()} 返回 true，使各显示位使用独立控制器状态。
+     * 持物优先本视角片段，其他显示位只用共享动作。增删或改名后请重新生成。调用方同步进度并去重事件。
+     * 在客户端物品控制器的谓词内先判空，缺少片段时停止该控制器：
+     * <pre>{@code
+     * String clip = MappedItemRenderer.animationName(state, "animation.reload");
+     * if (clip == null) return PlayState.STOP;
+     * return state.setAndContinue(RawAnimation.begin().thenPlay(clip));
+     * }</pre>
+     * @param state 本次物品绘制的动画状态
+     * @param action 完整基础动画名，也可传入带 .fp 或 .tp 的片段名
+     * @return 当前视角的动画名，缺少可用片段时返回 null。未列出的基础名原样返回，专用名仅限本侧。
+     */
+    public static String animationName(AnimationState<?> state, String action) {
+        ItemDisplayContext context = state.getData(DataTickets.ITEM_RENDER_PERSPECTIVE);
+        boolean first = context == ItemDisplayContext.FIRST_PERSON_LEFT_HAND || context == ItemDisplayContext.FIRST_PERSON_RIGHT_HAND;
+        boolean third = context == ItemDisplayContext.THIRD_PERSON_LEFT_HAND || context == ItemDisplayContext.THIRD_PERSON_RIGHT_HAND;
+${selection}
     }
 
     /** 物理侧由显示上下文决定，与主副手槽分开。 */

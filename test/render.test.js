@@ -1,9 +1,21 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import * as Three from 'three'
-import { render, renderHelp, renderSchema } from '../desktop/render.js'
+import { render, renderHelp, renderSchema, checkRenderSize } from '../desktop/render.js'
 import { mappingKey } from '../desktop/first-person.js'
 import { call, catalog } from '../desktop/native.js'
+
+test('GIF limits apply in both orientations without widening PNG or raising defaults',()=>{
+  const size=(width,height,gifMaxP)=>checkRenderSize({path:'test.GIF',width,height,gifMaxP})
+  assert.equal('gifMaxP' in renderSchema.properties,false)
+  assert.deepEqual(size(undefined,undefined,1440),{width:384,height:384})
+  for(const [cap,w,h] of [[undefined,1280,720],[9999,1280,720],[1080,1920,1080],[1440,2560,1440]]) {
+    size(w,h,cap); size(h,w,cap)
+    assert.throws(()=>size(w+1,h,cap),/GIF 上限/)
+    assert.throws(()=>size(h+1,h+1,cap),/GIF 上限/)
+  }
+  assert.throws(()=>checkRenderSize({width:1280,height:720,gifMaxP:1440}),/PNG/)
+})
 
 test('schema exposes only render-specific fields', () => {
   assert.deepEqual(renderSchema.required, [])
@@ -55,6 +67,12 @@ test('rejects invalid dimensions and view counts before creating a renderer', as
       await assert.rejects(call({name,args:{op:'preview',rig:true}}),conflict)
     }
     await assert.rejects(render({thirdPerson:1}), /thirdPerson/)
+    await assert.rejects(render({hand:'off'}),/仅用于 firstPerson/)
+    await assert.rejects(render({rig:true,mainArm:'left'}),/仅用于 firstPerson/)
+    await assert.rejects(render({firstPerson:true,hand:'left'}),/hand 可选/)
+    await assert.rejects(render({thirdPerson:true,mainArm:'off'}),/mainArm 可选/)
+    await assert.rejects(render({firstPerson:true,hand:'both',animation_id:'sample',path:'pose.gif',times:[0,1]}),/只能录一手/)
+    await assert.rejects(render({thirdPerson:true,firstPerson:true,hand:'both',width:1024,height:1024,times:Array(4).fill(0)}), /16777216/)
     await assert.rejects(render({thirdPerson:true,firstPerson:true,width:1024,height:1024,times:Array(8).fill(0)}), /16777216/)
     await assert.rejects(render({ times: [-1] }), /times 需含 1–64 个非负秒数/)
     const views = Object.fromEntries(['a', 'b', 'c', 'd', 'e'].map(name => [name, [0, 0, -1]]))
@@ -72,11 +90,12 @@ test('rejects invalid dimensions and view counts before creating a renderer', as
   }
 })
 
-test('renders a multi-angle contact sheet and restores the timeline', async () => {
-  const previous = Object.fromEntries(['Project', 'THREE', 'Canvas', 'Timeline', 'Animation', 'Animator', 'Cube', 'Group', 'NullObject', 'Locator', 'document']
+test('renders a multi-angle contact sheet and restores the timeline', async t => {
+  const previous = Object.fromEntries(['Project', 'THREE', 'Canvas', 'Timeline', 'Animation', 'Animator', 'Cube', 'Group', 'NullObject', 'Locator', 'Modes', 'document']
     .map(key => [key, globalThis[key]]))
   const rendered = []
   const labels = []
+  const cells = []
   const cameras = []
   const backgrounds = []
   let shade = 210
@@ -97,7 +116,7 @@ test('renders a multi-angle contact sheet and restores the timeline', async () =
       setTransform() {}, clearRect() {}, beginPath() {}, setLineDash() {}, moveTo() {}, lineTo() {}, stroke() {}, arc() {}, rect() {}, fill() {},
       measureText(text) { return {width:text.length*7} },
       drawImage() {},
-      fillText(label) { labels.push(label) }
+      fillText(label,x,y) { labels.push(label); cells.push([x,y]) }
     }),
     toDataURL: () => 'data:image/png;base64,cG5n' }
     canvases.push(canvas)
@@ -217,6 +236,15 @@ test('renders a multi-angle contact sheet and restores the timeline', async () =
     Object.assign(Project,{format:{id:'geckolib_model'},groups:[arm],model_3d:Canvas.scene})
     await assert.rejects(render({firstPerson:true}), /尚未绑定/)
     Project[mappingKey] = {right:{bone:'arm',grip:[1,2,3]},fov:58,aspect:2}
+    await assert.rejects(render({thirdPerson:true}),/根轨混合.*driver/)
+    const driverRoot = {name:'root',uuid:'root-id',origin:[0,0,0],mesh:new Three.Group(),parent:'root'}
+    const grip = {name:'grip',uuid:'grip-id',mesh:new Three.Group(),parent:driverRoot}
+    arm.parent=driverRoot
+    Canvas.scene.add(driverRoot.mesh)
+    driverRoot.mesh.add(grip.mesh,arm.mesh)
+    Project.groups.push(driverRoot,grip)
+    Cube.all[0].parent=grip
+    await call({name:'third_person',args:{op:'driver',driver:{root:'root',grip:'grip',liftY:2,liftForward:2,pitch:-65,yaw:10,lateralReach:5,lateralOffset:1,sweep:1,cancelYaw:5,cancelRoll:5,backPitch:0.4,gripBackPitch:0.6}}})
     cameras.length = rendered.length = 0
     await render({firstPerson:true, animation_id:'sample', times:[0,0.5]})
     assert.deepEqual(rendered,[0,0.5])
@@ -229,9 +257,37 @@ test('renders a multi-angle contact sheet and restores the timeline', async () =
     assert.deepEqual(rendered,[0,0.5,0,0.5])
     assert.ok(cameras[0].isPerspectiveCamera && cameras[2].isOrthographicCamera)
     assert.deepEqual(backgrounds.pop(),{color:'#e6ecf2',width:1280,height:768})
+    assert.match(paired.diagnostics,/根轨混合.*抬起/)
+    assert.doesNotMatch(paired.diagnostics,/armPose|映射解肩|原版持物/)
+    const baseline = await call({name:'third_person',args:{op:'preview',matrices:true,firstPerson:true,animation_id:'sample',times:[0,0.5]}})
+    assert.match(baseline.text,/根轨混合.*18°/)
+    assert.deepEqual(baseline.data.matrices.map(m=>[m.lift,m.arms[0].raiseDeg]),[[0,18],[0,18]])
+    assert.match(labels.at(-1),/第三人称 · 根轨混合/)
+    assert.doesNotMatch(labels.at(-3),/根轨混合/)
+    for (const armPose of ['item','mapped','driven']) await assert.rejects(render({thirdPerson:true,armPose}),/已移除/)
     const side = await render({thirdPerson:true, animation_id:'sample', times:[0.5], views})
     assert.match(side.text,/第三人称.*2 个离屏视角/)
     assert.doesNotMatch(side.text,/准星/)
+    labels.length = cameras.length = cells.length = 0
+    const both = await call({name:'first_person',args:{op:'preview',thirdPerson:true,hand:'both',mainArm:'left'}})
+    assert.match(both.text,/共 4 帧/)
+    assert.deepEqual(labels.map(label=>label.split(' · ').slice(0,2)),[
+      ['主手（左）镜像','第一人称'],['副手（右）','第一人称'],['主手（左）镜像','第三人称'],['副手（右）','第三人称']])
+    assert.deepEqual(cells,[[8,20],[648,20],[8,404],[648,404]])
+    assert.ok(cameras[2].projectionMatrix.equals(cameras[3].projectionMatrix))
+    assert.ok(cameras[2].matrixWorld.equals(cameras[3].matrixWorld))
+    labels.length = cameras.length = cells.length = 0
+    const multi=await call({name:'third_person',args:{op:'preview',hand:'both',matrices:true,views,animation_id:'sample',times:[0,0.25,0.5],columns:2}})
+    assert.match(multi.text,/共 12 帧/)
+    assert.deepEqual(cells.filter((_,i)=>i%3===0),[0,1,2,3].map(i=>[8,17+816*i]))
+    assert.match(multi.text,/第三人称矩阵：\ntime=0/)
+    const hands=multi.data.matrices
+    assert.deepEqual(hands.map(h=>[h.time,h.hand,h.arms[0].side]),[0,0.25,0.5].flatMap(t=>[[t,'main','right'],[t,'off','left']]))
+    for (const view of ['firstPerson','thirdPerson']) {
+      const single=await render({[view]:true,hand:'off',animation_id:'sample',path:'off.gif',fps:3,width:128,height:128})
+      assert.match(single.text,/副手（左）镜像/)
+      assert.equal(new GifReader(Buffer.from(single.image,'base64')).numFrames(),3)
+    }
     class NullObject { static all = [] }
     globalThis.Locator={all:[]}
     const handMesh = new Three.Group()
@@ -259,12 +315,15 @@ test('renders a multi-angle contact sheet and restores the timeline', async () =
     assert.equal(overlay.width,128)
     assert.equal(overlay.height,128)
     assert.ok(labels.some(label=>/伸展 100% · 超距 2/.test(label)), '离屏帧包含超距和末端偏差')
-    const scan = await render({firstPerson:true,thirdPerson:true,scanAim:true,animation_id:'sample',times:[0,0.3,0.5]})
+    arm.parent=driverRoot
+    Project.groups.push(driverRoot,grip)
+    const scan = await render({firstPerson:true,thirdPerson:true,hand:'both',scanAim:true,animation_id:'sample',times:[0,0.3,0.5]})
     assert.match(scan.text,/额外抽查 9 帧：压准星 0.1s 100%/)
-    assert.match(scan.text,/共 6 帧/)
+    assert.match(scan.text,/副手（左）镜像 · 额外抽查 9 帧/)
+    assert.match(scan.text,/共 12 帧/)
     const before=structuredClone(Project[mappingKey])
     const args={op:'preview',animation_id:'sample',times:[0,0.2],adjust:{scale:0.75}}
-    const trial=await call({name:'third_person',args:{...args,firstPerson:true,matrices:true}})
+    const trial=await call({name:'third_person',raw:true,args:{...args,firstPerson:true,matrices:true}})
     assert.match(trial.text,/第三人称只读试摆/)
     const refs=JSON.parse(trial.text.split('第三人称矩阵：')[1])
     assert.deepEqual(refs.map(r=>r.time),args.times)
@@ -284,6 +343,123 @@ test('renders a multi-angle contact sheet and restores the timeline', async () =
     assert.equal(wing.position.x,7)
     assert.deepEqual(animation.animators,{})
     failRender=false
+    const pair = ['fp','tp'].map((side,index)=>({name:`animation.draw.${side}`,uuid:side,length:index+1,animators:{}}))
+    Animation.all.push(...pair)
+    const original = Animator.stackAnimations
+    const samples = []
+    Animator.stackAnimations = ([clip])=>{
+      samples.push([clip.uuid, Timeline.time])
+      assert.equal(Animation.selected,clip)
+      clip.animators.temp = {}
+    }
+    const comparison = await render({firstPerson:true,thirdPerson:true,animation_id:'tp',times:[0.25,1.5]})
+    assert.match(comparison.text,/animation.draw.fp.*\n.*animation.draw.tp/)
+    assert.deepEqual(samples,[['tp',0.25],['tp',1.5],['fp',0.25],['fp',1],['tp',0.25],['tp',1.5]])
+    assert.deepEqual(pair.map(c=>c.animators),[{},{}])
+    assert.equal(Animation.selected,active)
+    assert.equal(Timeline.time,0.25)
+    Animator.stackAnimations = original
+    await t.test('mapped views isolate live, sampled and missing clips in sheets, matrices and GIFs', async () => {
+      const anims = Animation.all, animator = Animator, draw = WebGLRenderer.prototype.render
+      const [fpOnly,tpOnly] = pair
+      const shared = {name:'animation.draw',uuid:'base',length:1,animators:{}}
+      const poses = [], frames = {fp:16,tp:32,base:48}
+      const mapped = {firstPerson:true,thirdPerson:true,matrices:true}
+      const movie = {path:'mapped.gif',fps:3,width:128,height:128}
+      globalThis.Modes = {animate:true}
+      globalThis.Animator = {
+        ...animator,
+        showDefaultPose() { arm.mesh.position.x = 0 },
+        stackAnimations([clip]) {
+          assert.equal(Animation.selected,clip)
+          clip.animators.temp = {}
+          arm.mesh.position.x = frames[clip.uuid]
+        }
+      }
+      WebGLRenderer.prototype.render = function(...args) {
+        poses.push(arm.mesh.position.x)
+        draw.apply(this,args)
+      }
+      try {
+        const liveX = 64
+        arm.mesh.position.x = liveX
+        for (const source of pair) {
+          const first = source === fpOnly
+          const missing = first ? '第三人称' : '第一人称'
+          const opposite = first ? {thirdPerson:true} : {firstPerson:true}
+          const expected = (x,n) => Array(n).fill(first ? x : 0).concat(Array(n).fill(first ? 0 : x))
+          Animation.all = [source]
+          Animation.selected = source
+          labels.length = 0
+          const live = await render({...mapped,hand:'both'})
+          assert.deepEqual(poses.splice(0),expected(liveX,2))
+          assert.equal(labels.filter(label=>label.includes('无对应动画')).length,2)
+          assert.ok(live.diagnostics.includes(`${missing}动画：无对应动画，显示绑定静态姿态`))
+          assert.ok(live.diagnostics.includes(source.name))
+          assert.deepEqual(live.data.matrices.map(m=>m.animation),Array(2).fill(first ? null : source.name))
+          const single = await render({...opposite,animation_id:source.uuid,times:[0,0.5],matrices:first})
+          assert.deepEqual(poses.splice(0),[0,0])
+          if (first) {
+            const [a,b] = single.data.matrices
+            assert.deepEqual(a.arms[0].sampledArm,b.arms[0].sampledArm)
+            assert.deepEqual(a.arms[0].sampledArm,live.data.matrices[0].arms[0].sampledArm)
+          }
+          await render({...mapped,times:[0.2]})
+          assert.deepEqual(poses.splice(0),expected(frames[source.uuid],1))
+          const preview = await render({...mapped,hand:'both',scanAim:true,animation_id:source.uuid,times:[0,0.5]})
+          assert.equal(preview.diagnostics.includes('额外抽查'),first)
+          if (first) {
+            assert.deepEqual(poses.splice(-4),[0,0,0,0])
+            assert.ok(poses.length > 4 && poses.every(x=>x===16))
+          }
+          else assert.deepEqual(poses,[0,0,0,0,32,32,32,32])
+          poses.length = 0
+          await assert.rejects(render({...movie,...opposite,animation_id:source.uuid}),new RegExp(`无法录制${missing} GIF.*缺少动画.*共享动画`))
+          assert.equal(poses.length,0)
+          assert.equal(arm.mesh.position.x,liveX)
+          assert.equal(Animation.selected,source)
+          assert.equal(Timeline.time,0.25)
+          assert.deepEqual(source.animators,{})
+        }
+        Animation.all = [fpOnly,shared]
+        Animation.selected = fpOnly
+        const fallback = await render(mapped)
+        assert.deepEqual(poses.splice(0),[liveX,48])
+        assert.equal(fallback.data.matrices[0].animation,shared.name)
+        const gif = await render({...movie,thirdPerson:true,animation_id:'fp'})
+        assert.match(gif.text,/第三人称动画：animation\.draw(?: ·|$)/)
+        assert.deepEqual(poses.splice(0),[48,48,48])
+        Animation.all = [shared,...pair]
+        Animation.selected = shared
+        await render(mapped)
+        assert.deepEqual(poses.splice(0),[16,32])
+        const pairedGif = await render({...movie,thirdPerson:true,animation_id:'fp'})
+        assert.match(pairedGif.text,/第三人称动画：animation\.draw\.tp/)
+        assert.deepEqual(poses.splice(0),Array(6).fill(32))
+        Animation.selected = tpOnly
+        fpOnly.playing = true
+        await render(mapped)
+        assert.deepEqual(poses.splice(0),[16,32])
+        fpOnly.playing = false
+        await render(mapped)
+        assert.deepEqual(poses.splice(0),[16,liveX])
+        assert.deepEqual(Animation.all.map(c=>c.animators),[{},{},{}])
+        Animation.all = [tpOnly]
+        failRender = true
+        await assert.rejects(render(mapped),/mock render failure/)
+        assert.equal(arm.mesh.position.x,liveX)
+        assert.equal(Animation.selected,tpOnly)
+        assert.equal(Timeline.time,0.25)
+      } finally {
+        failRender = false
+        WebGLRenderer.prototype.render = draw
+        globalThis.Animator = animator
+        globalThis.Modes = previous.Modes
+        arm.mesh.position.x = 0
+        Animation.selected = active
+        Animation.all = anims
+      }
+    })
     await assert.rejects(render({ animation_id: 'missing' }), /找不到动画“missing”/)
     Animation.all.push({ name: 'sample', uuid: 'c' })
     await assert.rejects(render({ animation_id: 'sample' }), /重名/)

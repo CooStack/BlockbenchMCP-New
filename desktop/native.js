@@ -2,7 +2,7 @@ import {edit,editHelp,curve} from './model.js'
 import {curveHelp,matchesCurve} from './curve.js'
 import {motion,motionHelp} from './motion.js'
 import {render,renderHelp} from './render.js'
-import {changeMapping, mappingInfo, resolveMapping} from './first-person.js'
+import {autoPreview, changeMapping, mappingInfo, resolveMapping} from './first-person.js'
 import {mappingHelp} from './mapping-help.js'
 import {mappingCode} from './first-person-code.js'
 import {audit,auditHelp} from './audit.js'
@@ -11,6 +11,23 @@ import {registerGeometry} from './geometry.js'
 import {registerControls} from './controls.js'
 import {watchIK} from './rig.js'
 import {changeConstraints, constraintHelp} from './constraints.js'
+import {info, nativeResult, shorten} from './results.js'
+import {registerSpatial} from './spatial.js'
+import {registerPattern} from './pattern.js'
+import {registerCsg} from './csg.js'
+import {registerReference} from './reference.js'
+import {registerGenerate} from './generate.js'
+import {registerContact} from './contact.js'
+import {registerCompose} from './compose.js'
+import {registerLibrary} from './library.js'
+import {registerMotionAudit} from './motion-audit.js'
+import {registerPaintFace} from './paint-face.js'
+import {registerUV} from './uv.js'
+import {registerContext} from './context.js'
+import {registerTransaction} from './workflow.js'
+import {registerPendulum} from './pendulum.js'
+import {registerSurface} from './surface.js'
+import {taskHints} from './intent.js'
 
 function find(list,id,field='目标'){
   const matches=list.filter(o=>o.uuid===id || o.name===id)
@@ -28,38 +45,39 @@ function change(aspects,label,fn,revert){
     return value
   } catch(e){if(Undo.current_save)Undo.cancelEdit(revert);throw e}
 }
-function info(value){return {text:JSON.stringify(value)??'完成'}}
 const ops={}
 function add(name,help,run,shared=false){ops[name]={help,run,shared}}
-registerExtensions({add,change,find,info})
-registerGeometry({add,change,find,info,ops})
+const api={add,change,find,info,ops}
+for(const register of [registerExtensions,registerGeometry,registerSpatial,registerPattern,registerCsg,
+  registerReference,registerGenerate,registerContact,registerCompose,registerLibrary,registerMotionAudit,
+  registerPaintFace,registerUV,registerContext,registerTransaction,registerPendulum,registerSurface]) register(api)
 add('edit',editHelp,edit)
 add('curve',curveHelp,curve)
 add('motion',motionHelp,motion)
 add('constraint',constraintHelp,changeConstraints)
-for (const [name,help] of Object.entries(mappingHelp)) add(name,help,({op,...input})=>{
-  if(op==='show') return {text:mappingInfo(resolveMapping(),name==='third_person')}
+for (const [name,help] of Object.entries(mappingHelp)) add(name,help,({op,...input},owner,shared,raw)=>{
+  if(op==='show') return info(mappingInfo(resolveMapping(),name==='third_person',input))
   if(op==='code') return {text:mappingCode(resolveMapping(),input), code:true}
   if(op==='preview') {
     const third = name==='third_person'
     const {adjust,matrices,...options}=input
-    for(const key of Object.keys(options)) if(![third?'firstPerson':'thirdPerson','animation_id','times','views','width','height','columns','background','rig'].includes(key)) throw Error(`试摆未知字段 ${key}，校准参数放入 adjust`)
+    for(const key of Object.keys(options)) if(![third?'firstPerson':'thirdPerson','hand','mainArm','animation_id','times','views','width','height','columns','background','rig'].includes(key)) throw Error(`试摆未知字段 ${key}，校准参数放入 adjust`)
     if(matrices!==undefined && typeof matrices!=='boolean') throw Error('matrices 需为布尔值')
     if(matrices && !third) throw Error('要核对玩家层矩阵，请用 third_person 的 preview')
     if(matrices && options.times?.length>3) throw Error('矩阵对照每次最多 3 个时间点')
-    return render({...options,[third?'thirdPerson':'firstPerson']:true,[third?'thirdAdjust':'firstAdjust']:adjust,matrices})
+    return render({...options,[third?'thirdPerson':'firstPerson']:true,[third?'thirdAdjust':'firstAdjust']:adjust,matrices,compact:!raw})
   }
-  return changeMapping(op,input,name==='third_person')
+  return changeMapping(op,input,name==='third_person',raw)
 })
 add('render',renderHelp,render)
 add('audit',auditHelp,audit)
-add('close_draft','关闭并丢弃自己创建且独占的未保存草稿。单独调用，name 填完整工程名，confirm 填工程 UUID。',()=>{throw Error('close_draft 不能放在 batch 中，请单独调用')},true)
+add('close_draft','关闭自己创建且独占的草稿，丢弃未保存的草稿修改；已导出工程须与文件一致，手动另存后不可用。单独调用，name 填完整工程名，confirm 填工程 UUID。',()=>{throw Error('close_draft 不能放在 batch 中，请单独调用')},true)
 add('environment','查看 Blockbench 版本、格式 ID、打开的工程数和实例 ID。',()=>info({version:Blockbench.version,projects:ModelProject.all.length,formats:Object.keys(Formats),instance:instanceId}))
 add('script','code 为可信的异步 JS 函数体（1–4000 字符），project 指向当前工程。每次需本机确认，修改模型须自行处理 Undo。',async({code})=>{
   if(typeof code!=='string'||!code.trim()||code.length>4000)throw Error('code 需为非空 JS 字符串，最多 4000 字符')
   if(!window.confirm(`脚本能访问整个 Blockbench 窗口和其他工程。仅运行你信任的内容。\n当前工程 ${Project.name}\n\n${code}\n\n确认运行此脚本？`))throw Error('本机已取消，脚本未执行')
   const execute=new Function('project',`"use strict";return (async()=>{\n${code}\n})()`)
-  return info(await execute(Project))
+  return {text:JSON.stringify(await execute(Project))??'完成'}
 },true)
 add('window','截图 target：viewport 当前视口（默认）、app 整个窗口、texture 贴图编辑器。图片可能包含其他工程信息。',({target='viewport'})=>new Promise((resolve,reject)=>{
   const timer=setTimeout(()=>reject(Error(`截图超时（8 秒），请检查 target=${target} 对应的视图是否可用`)),8000)
@@ -202,7 +220,7 @@ add('mesh_data','按 id（网格名或 UUID）读取顶点和面。用返回的�
 })
 add('codec','按导出器 id 编译并返回文本，options 默认为 {}。在 bb_call 顶层传 raw:true 可取完整文本。',({id,options})=>{
   if(!Object.hasOwn(Codecs,id)||!Codecs[id].compile)throw Error(`导出器 id=${id} 不可用，用 bb_inspect(section="codecs") 查看可用 ID`)
-  const data=Codecs[id].compile(options??{});return typeof data==='string'?{text:data}:info(data)
+  const data=Codecs[id].compile(options??{});return {text:typeof data==='string'?data:JSON.stringify(data)??'完成'}
 })
 const instanceId=crypto.randomUUID()
 const settings=new Map()
@@ -261,43 +279,53 @@ export function catalog({kind='tool',search='',name}){
     if(kind==='tool' && k==='curve') return matchesCurve(query)
     return entries[k].help?.toLowerCase().includes(query)
   })
-  return {text:matches.join(' ')}
+  const hints=kind==='tool' && query && !Object.hasOwn(entries,query) ? taskHints(query) : []
+  const names=[...new Set([...hints.map(h=>h.name),...matches])]
+  const text=names.join(' ') || `未找到匹配的 ${kind}，省略 search 查看全部名称。`
+  if(!hints.length) return {text,data:{kind,names}}
+  const tips=hints.slice(0,4)
+  return {text:text+'\n'+tips.map(h=>`${h.name}：${h.hint}`).join('\n'),data:{kind,names,tips}}
 }
-export async function call({kind='tool',name,args={},raw,shared},owner){
+export async function call({kind='tool',name,args={},raw,shared},owner,meta){
   catalog({kind,name})
   if(kind==='prompt')return {text:prompts[name]}
-  if(kind==='resource')return resources[name]()
+  if(kind==='resource')return nativeResult(name,resources[name](),raw)
   if(ops[name].shared&&!shared)throw Error(`${name} 涉及共享编辑器，仅在获授权独占时传 shared:true`)
-  const out=await ops[name].run(args,owner,shared)
-  // 曲线分页和渲染器源代码都需保持完整。
-  if(!raw&&name!=='curve'&&!Object.hasOwn(mappingHelp,name)&&out.text.length>3200)out.text=out.text.slice(0,3200)+'… 读取完整内容传 raw:true'
-  return out
+  const out=await ops[name].run(args,owner,shared,raw,meta)
+  return nativeResult(name,out,raw)
 }
-add('batch','按顺序执行 steps:[{name,args},…]，不可嵌套 batch。共享操作需在顶层传 shared:true。出错即停，已完成的修改保留，分别撤销。每步仅返回前 180 个字符，图片和完整结果需单独调用。默认附批次预览，preview:false 关闭。',async({steps,preview=true},owner,shared)=>{
+add('batch','按顺序执行 steps:[{name,args},…]，不可嵌套 batch。共享操作需在顶层传 shared:true。出错即停，已完成的修改保留，分别撤销。每步最多 180 个字符，图片和完整结果需单独调用。默认附批次预览，preview:false 关闭。',async({steps,preview=true},owner,shared,raw)=>{
   if(!Array.isArray(steps)||!steps.length)throw Error('steps 需为非空数组，每项为 {name,args}')
   steps.forEach((s,i)=>{
     if(s?.name==='batch')throw Error(`steps[${i}].name 不能嵌套 batch，请展开为单步操作`)
+    if(s?.name==='transaction'||s?.name==='context'&&s.args?.since!==undefined)throw Error(`steps[${i}] ${s.name} 需单独调用`)
     if(!Object.hasOwn(ops,s?.name))throw Error(`steps[${i}].name 需为已注册的工具名，用 bb_catalog 查看`)
     if(ops[s.name].shared&&!shared)throw Error(`steps[${i}] ${s.name} 涉及共享编辑器，仅在获授权独占时给 bb_call 传 shared:true`)
   })
   const lines=[]
+  let truncated=false
   let failure
   let firstPersonPreview, rigPreview
   const project=Project
   for(const s of steps){
     try{
       if(Project!==project)throw Error('工程已切换，请先用 bb_list 核对目标工程')
-      const r=await call({name:s.name,args:s.args,shared},owner)
+      const r=await call({name:s.name,args:s.args,shared,raw},owner)
       if(r.error)throw Error(r.text)
       if(Object.hasOwn(mappingHelp,s.name) && s.args?.op==='clear') firstPersonPreview=undefined
+      else if(s.name==='third_person' && s.args?.op==='driver' && firstPersonPreview) {
+        firstPersonPreview=autoPreview(r,firstPersonPreview).firstPersonPreview
+      }
       else if(r.firstPersonPreview || r.rigPreview) {
         firstPersonPreview=r.firstPersonPreview
         rigPreview=r.rigPreview
       }
-      lines.push(`${s.name} ${r.text.slice(0,180)}`)
+      if (r.truncated || r.text.length>180) truncated=true
+      lines.push(`${lines.length+1}. ${s.name} ${shorten(r.text,180,'步骤摘要').replaceAll('\n','\n   ')}`)
     }catch(e){failure=`第 ${lines.length+1} 步 ${s.name} 中止：${e.message}${lines.length?`（前 ${lines.length} 步已完成）`:''}`;break}
   }
-  const out={text:[failure??`完成 ${lines.length} 步`,...lines].join('\n'),error:!!failure,partial:!!failure}
+  const out={text:[failure??`完成 ${lines.length} 步`,...lines].join('\n'),error:!!failure,partial:!!failure,
+    data:{completed:lines.length,total:steps.length,...(failure && {failedStep:lines.length+1})},truncated}
   if(preview&&Project===project&&firstPersonPreview&&!failure)out.firstPersonPreview=firstPersonPreview
   else if(preview&&Project===project&&rigPreview&&!failure)out.rigPreview=rigPreview
   else if(preview&&Project===project&&Project.elements.length)try{out.image=(await render()).image}catch(e){out.text+='\n'+e.message}

@@ -2,7 +2,7 @@
 export const headHeight = 28
 export const thirdView = [-0.9, 0.32, -1]
 
-function standingShoulder(side) {
+export function standingShoulder(side) {
   return new THREE.Vector3(side === 'right' ? 5 : -5, 22, 0)
 }
 
@@ -66,9 +66,8 @@ function swingTo(from, to) {
   return swing.normalize()
 }
 
-// 以主手掌心定物品平移，再解另一臂。只转动肩轴，保留骨架的绕臂扭转。
-// 与生成的 Java 一致：正交化前两列，消除父链非均匀缩放造成的剪切。
-export function solveShoulder(matrix, side, palmX, support = false) {
+// 仅辅助臂追随第二握点。正交化前两列，消除父链非均匀缩放造成的剪切。
+export function solveSupport(matrix, side, palmX) {
   const shoulder = standingShoulder(side)
   const palm = new THREE.Vector3(palmX, 8, 0)
   const target = palm.clone().applyMatrix4(matrix)
@@ -79,10 +78,8 @@ export function solveShoulder(matrix, side, palmX, support = false) {
   const direction = target.clone().sub(shoulder)
   // 第一人称的长物品可能把辅助握点推到背后。限制内收方向，避免直臂穿过躯干；
   // 保留原目标计算残差，不把不可达的握点报成已接触。自然垂臂无需强行前举。
-  if (support) {
-    const inward = side === 'right' ? -direction.x : direction.x
-    direction.z = Math.min(direction.z, -Math.max(0, inward, 2 - Math.abs(direction.y)))
-  }
+  const inward = side === 'right' ? -direction.x : direction.x
+  direction.z = Math.min(direction.z, -Math.max(0, inward, 2 - Math.abs(direction.y)))
   const from = palm.clone().transformDirection(rotation)
   if (direction.lengthSq() > 1e-10) {
     rotation.premultiply(new THREE.Matrix4().makeRotationFromQuaternion(swingTo(from, direction.normalize())))

@@ -6,6 +6,7 @@ import { render } from './render.js'
 import { installFirstPerson } from './first-person-view.js'
 import { installRigView } from './rig-view.js'
 import { installConstraints } from './constraints.js'
+import { installPatterns } from './pattern.js'
 import { installRigAnimation } from './rig-animation.js'
 import { audit } from './audit.js'
 import { catalog, call, profileStore } from './native.js'
@@ -15,7 +16,8 @@ let server
 let stopWatching
 let releaseWindow
 let removeFirstPerson
-let removeRigView, removeConstraints, removeRigAnimation
+let removeRigView, removeConstraints, removeRigAnimation, removePatterns
+let removeSaveListener
 const clients = new Set()
 BBPlugin.register('blockbench_new', {
   title: 'Blockbench-new', author: 'Blockbench MCP-NEW', version,
@@ -25,6 +27,7 @@ BBPlugin.register('blockbench_new', {
     removeFirstPerson = installFirstPerson()
     if (typeof Blockbench.on === 'function' && typeof Property !== 'undefined') {
       removeConstraints = installConstraints()
+      removePatterns = installPatterns()
       removeRigAnimation = installRigAnimation()
       removeRigView = installRigView()
     }
@@ -92,7 +95,7 @@ BBPlugin.register('blockbench_new', {
     navigator.locks.request('blockbench_new', { signal }, () => {
       if (signal.aborted) return
       profileStore(fs,dir)
-      route = createRouter({ fs, dir, debug:env.BLOCKBENCH_MCP_DEBUG==='1', handlers: { edit, motion, render, audit, catalog, call } })
+      route = createRouter({ fs, dir, debug:env.BLOCKBENCH_MCP_DEBUG==='1', onDispose:fn=>{removeSaveListener=fn}, handlers: { edit, motion, render, audit, catalog, call } })
       server.listen(0, host, () => {
         if (signal.aborted) return
         try {
@@ -105,9 +108,11 @@ BBPlugin.register('blockbench_new', {
     }).catch(fail)
   },
   onunload() {
+    removeSaveListener?.()
     removeRigView?.()
     removeRigAnimation?.()
     removeConstraints?.()
+    removePatterns?.()
     removeFirstPerson?.()
     stopWatching?.()
     releaseWindow?.()

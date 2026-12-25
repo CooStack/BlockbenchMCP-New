@@ -1,9 +1,23 @@
-import { addMannequin, alignGrips, headHeight, solveShoulder } from './third-person.js'
+import { addMannequin, alignGrips, solveSupport, standingShoulder } from './third-person.js'
+import { drivePose, resolveDriver, setDriver } from './arm-drive.js'
+import { fields as formatFields } from './results.js'
+import { withViewPose } from './view-animation.js'
 
 // 工程中只保存输入，渲染和导出都从当前骨架重新解算。矩阵按列向量右乘。
 export const mappingKey = 'blockbench_new_first_person'
 export const units = 16
 const sides = ['right', 'left']
+
+// primary 是创作时的物理侧，槽位由持有者的惯用手决定。省略槽位沿用绑定姿态。
+function previewHand(primary, hand, mainArm = 'right') {
+  if (!sides.includes(mainArm)) throw Error('mainArm 需为 right 或 left')
+  if (hand === undefined) hand = primary === mainArm ? 'main' : 'off'
+  if (hand !== 'main' && hand !== 'off') throw Error('单个姿态的 hand 需为 main 或 off')
+  const holdingSide = hand === 'main' ? mainArm : mainArm === 'right' ? 'left' : 'right'
+  const mirrored = holdingSide !== primary
+  const label = `${hand === 'main' ? '主手' : '副手'}（${holdingSide === 'right' ? '右' : '左'}）${mirrored ? '镜像' : ''}`
+  return { hand, mainArm, holdingSide, mirrored, label }
+}
 
 function vector(v, label) {
   if (!Array.isArray(v) || v.length !== 3 || !v.every(n => Number.isFinite(n) && Math.abs(n) <= 1e6)) throw Error(`${label} 需为三个有限数 [x,y,z]，各轴绝对值不超过 1000000`)
@@ -128,22 +142,45 @@ export function blocks(matrix) {
   })
 }
 
-export function mappingInfo(mapping, third = false) {
+export function mappingInfo(mapping, third = false, options = {}) {
+  fields(options, ['hand','mainArm'])
   const { config, arms, project } = mapping
   const info = { ...config }
+  const holding = previewHand(config.primary, options.hand, options.mainArm)
+  if (options.hand !== undefined || options.mainArm !== undefined) info.preview = holding
   for (const { side, group, binding, grip } of arms) {
     info[side] = { ...binding, bone: group.name, pivotToGrip: grip.toArray().map(v => +v.toFixed(6)) }
   }
   if (third) {
+    let driver
+    try { driver = resolveDriver(mapping) }
+    catch (error) { return {...info, thirdPerson:{unavailable:error.message}} }
+    const pose = mappedPose(mapping, driver, holding)
     if (project.model_3d && arms.every(a => a.group.mesh)) {
-      const pose = mappedPose(mapping, true)
-      info.thirdPerson = pose.reference(pose.sync())
+      info.thirdPerson = withViewPose('tp', () => pose.reference(pose.sync()))
     } else info.thirdPerson = { unavailable:'当前骨架尚未就绪，请在模型加载后重查' }
   }
-  return JSON.stringify(info)
+  return info
 }
 
-export function changeMapping(op, input, third = false) {
+// 自动回图保留可用的第一人称；主动请求第三人称时必须有有效驱动。
+export function autoPreview(result, options = {}) {
+  result.firstPersonPreview = {...options}
+  try {
+    resolveDriver(resolveMapping())
+    result.firstPersonPreview.thirdPerson = true
+  } catch (error) {
+    delete result.firstPersonPreview.thirdPerson
+    result.text += `\n仅回传第一人称。第三人称不可用：${error.message}`
+  }
+  return result
+}
+
+export function changeMapping(op, input, third = false, raw = false) {
+  if (op === 'driver' && third) {
+    fields(input,['driver'])
+    return setDriver(resolveMapping(), input.driver)
+  }
   if (op !== 'bind' && op !== 'clear' && op !== 'calibrate') throw Error('op 可选 bind、clear、show、code、preview、calibrate')
   const label = third ? '第三人称' : '第一人称'
   if (op === 'calibrate') {
@@ -164,8 +201,13 @@ export function changeMapping(op, input, third = false) {
     if (Undo.current_save) Undo.cancelEdit(true)
     throw error
   }
-  if (op === 'calibrate') return {text:`已${input[third?'thirdAdjust':'firstAdjust']?'校准':'重置'}${label}，另一视角与关键帧不变。请重新生成接入代码。\n${mappingInfo(mapping)}`, firstPersonPreview:{thirdPerson:true,columns:1}}
-  return mapping ? { text: `已绑定第一、第三人称 · ${mappingInfo(mapping)}\nfirst_person 或 third_person 的 op:"code" 返回同一份接入代码。第三人称另需注册玩家层，查 bb_catalog(name="third_person")。`, firstPersonPreview: {thirdPerson:true, columns:1} } : { text: '已解除手臂映射' }
+  if (!mapping) return {text:'已解除手臂映射'}
+  const data = mappingInfo(mapping)
+  const details = raw ? JSON.stringify(data) : formatFields(data)
+  const text = op === 'calibrate'
+    ? `已${input[third?'thirdAdjust':'firstAdjust']?'校准':'重置'}${label}，另一视角与关键帧不变。请重新生成接入代码。\n${details}`
+    : `已绑定第一、第三人称 · ${details}\nfirst_person 或 third_person 的 op:"code" 返回同一份接入代码。第三人称另需注册玩家层，查 bb_catalog(name="third_person")。`
+  return autoPreview({text, data})
 }
 
 // 只借用正式几何及材质，不移动原节点，也不把选择框、骨架控件带进镜头。
@@ -174,70 +216,93 @@ export function createFirstPersonScene(project = Project) {
 }
 
 // 只读对照和两个预览走同一个解算器，不依赖绘图或改动时间轴。
-function mappedPose({ project, config, arms: bindings, view, bindSpan }, third) {
+function mappedPose({ project, config, arms: bindings, view, bindSpan }, driver, holding) {
   const base = new THREE.Matrix4()
-  const toEye = third ? new THREE.Matrix4().makeTranslation(0, headHeight, 0).multiply(view) : view
   const toBlocks = new THREE.Matrix4().makeScale(1 / units, 1 / units, 1 / units)
-  const adjust = third ? config.thirdAdjust : config.firstAdjust
-  const correction = adjust && correctionMatrix(adjust)
+  const adjust = driver ? config.thirdAdjust : config.firstAdjust
+  const correction = !driver && adjust && correctionMatrix(adjust)
+  const mirror = holding.mirrored && new THREE.Matrix4().makeScale(-1,1,1)
   const arms = bindings.map(arm => ({...arm, local:armMatrix(arm, config.slim), matrix:new THREE.Matrix4(), visible:true}))
-  if (third && arms[0].side !== config.primary) arms.reverse()
   const primary = arms.find(arm => arm.side === config.primary)
+  if (driver && arms[0] !== primary) arms.reverse()
   // 第一人称原版手臂保持原尺寸；只在物品比例变化时围绕各自掌心抵消缩放。
-  if (!third && adjust && adjust.scale !== 1) for (const arm of arms) {
+  if (!driver && adjust && adjust.scale !== 1) for (const arm of arms) {
     const x = armCenterX(arm,config.slim)
     arm.local.multiply(new THREE.Matrix4().makeTranslation(x,8,0))
       .scale(new THREE.Vector3().setScalar(1/adjust.scale)).multiply(new THREE.Matrix4().makeTranslation(-x,-8,0))
   }
+  // 握点、校准和轨道仍用创作侧。真手改用目标侧的掌心和肩轴，单臂的垂臂也随之换侧。
+  if (mirror) for (const arm of arms) arm.side = arm.side === 'right' ? 'left' : 'right'
   const anchor = new THREE.Vector3()
   const local = new THREE.Matrix4()
+  let lift
   function sync() {
     const root = project.model_3d
     root.updateWorldMatrix(true, true)
-    base.copy(root.matrixWorld).invert().premultiply(toEye)
+    if (driver) {
+      lift = drivePose(driver, primary, armCenterX(primary,config.slim), standingShoulder(primary.side), adjust, base)
+      const support = arms[1]
+      if (!support) return
+      // 双手换侧时，第二握点和网格须一起沿握轴局部 X 翻转，保持掌距。
+      if (mirror) {
+        const grip = driver.grip.mesh.matrixWorld
+        base.multiply(grip).multiply(mirror).multiply(local.copy(grip).invert())
+      }
+      const x = armCenterX(support, config.slim)
+      const target = support.matrix.multiplyMatrices(base, support.group.mesh.matrixWorld).multiply(support.local)
+      if (mirror) target.multiply(mirror)
+      alignGrips(base, primary, support, x, bindSpan, adjust?.scale ?? 1)
+      const gap = solveSupport(target, support.side, x)
+      support.visible = !!gap
+      return gap?.length()
+    }
+    base.copy(root.matrixWorld).invert().premultiply(view)
     if (correction) {
-      // 围绕本帧主握点修正，转动物品不会把主手甩离握把。肩轴解算在修正之后。
+      // 围绕本帧主握点修正，转动物品不会把主手甩离握把。
       if (!primary.group.mesh) throw Error('主握点骨已失效，请重新绑定')
       anchor.setFromMatrixPosition(primary.grip).applyMatrix4(primary.group.mesh.matrixWorld).applyMatrix4(base)
       local.makeTranslation(anchor.x,anchor.y,anchor.z).multiply(correction)
       base.premultiply(local.multiply(new THREE.Matrix4().makeTranslation(-anchor.x,-anchor.y,-anchor.z)))
     }
-    if (!third) base.premultiply(toBlocks)
-    let gap
+    if (mirror) base.premultiply(mirror)
+    base.premultiply(toBlocks)
     for (const arm of arms) {
       if (!arm.group.mesh || !project.groups.includes(arm.group)) throw Error(`${arm.side} 手臂骨已失效，请重新绑定`)
       arm.matrix.multiplyMatrices(base, arm.group.mesh.matrixWorld).multiply(arm.local)
-      if (third) {
-        const x = armCenterX(arm, config.slim)
-        if (arm !== primary && primary.visible) alignGrips(base, primary, arm, x, bindSpan, adjust?.scale ?? 1)
-        const delta = solveShoulder(arm.matrix, arm.side, x, arm !== primary)
-        arm.visible = !!delta
-        if (delta && arm === primary) base.premultiply(local.makeTranslation(delta.x,delta.y,delta.z))
-        else if (delta) gap = delta.length()
-      }
+      // 物品在眼/玩家空间反射一次；真手局部再反射一次，保持正手系与正确的绕臂扭转。
+      if (mirror) arm.matrix.multiply(mirror)
     }
-    return gap
+  }
+  // 真手局部 +Y 是肩到手的长轴，不用含横向掌偏移的肩掌连线。
+  function raiseDeg(arm = primary) {
+    if (!arm.visible) return null
+    const cosine = THREE.MathUtils.clamp(-arm.matrix.elements[5], -1, 1)
+    return +THREE.MathUtils.radToDeg(Math.acos(cosine)).toFixed(2)
   }
   function reference(supportGapModelUnits) {
     // 剔除编辑器世界变换，直接与玩家层局部矩阵对照。
     const inverse = project.model_3d.matrixWorld.clone().invert()
     return {
       space:'站姿玩家脚底原点 · 列主序，平移为格 · 仅供比对，勿写死为动画',
+      ...holding,
+      ...(driver && {driver:driver.profile, lift, gripWorld:blocks(base.clone().multiply(driver.grip.mesh.matrixWorld))}),
       itemRoot:blocks(base.clone().multiply(project.model_3d.matrixWorld)),
       arms:arms.map(a => ({side:a.side, bone:a.group.name,
+        raiseDeg:raiseDeg(a),
         sampledArm:blocks(inverse.clone().multiply(a.group.mesh.matrixWorld).multiply(a.local)),
         matrix:a.visible ? blocks(a.matrix) : null})),
       bindSpanModelUnits:bindSpan, supportGapModelUnits
     }
   }
-  return {arms, base, sync, reference}
+  return {arms, base, sync, reference, raiseDeg}
 }
 
-export function createMappedScene(project, third, adjust) {
+export function createMappedScene(project, third, adjust, hand, mainArm) {
   const input = project[mappingKey]
   const mapping = resolveMapping(project, adjust === undefined ? input : adjusted(input,third,adjust))
   const { slim, sleeves, fov, aspect } = mapping.config
-  const pose = mappedPose(mapping, third)
+  const holding = previewHand(mapping.config.primary, hand, mainArm)
+  const pose = mappedPose(mapping, third && resolveDriver(mapping), holding)
   const { arms } = pose
   const scene = new THREE.Scene()
   const camera = third ? new THREE.OrthographicCamera() : new THREE.PerspectiveCamera(fov, aspect, 0.05, 1024)
@@ -292,5 +357,7 @@ export function createMappedScene(project, third, adjust) {
     for (const [node, mesh] of items) if (!live.has(node)) { scene.remove(mesh); items.delete(node) }
     return gap
   }
-  return { scene, camera, sync, reference:pose.reference, dispose() { for (const resource of owned) resource.dispose() } }
+  return { scene, camera, holding, sync, reference:pose.reference,
+    ...(third && {raiseDeg:pose.raiseDeg}),
+    dispose() { for (const resource of owned) resource.dispose() } }
 }

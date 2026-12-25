@@ -163,7 +163,9 @@ test('目录按形状发现拟合，排除动画、普通直盒和资源查询',
     assert.ok(discover(term),term)
   for(const term of ['动画曲线','直角支架','普通箱子','贴图','animation curve','sphereMap'])
     assert.ok(!discover(term),term)
-  assert.equal(catalog({kind:'resource',search:'球体'}).text,'')
+  const empty=catalog({kind:'resource',search:'球体'})
+  assert.deepEqual(empty.data.names,[])
+  assert.match(empty.text,/未找到.*省略 search/)
   assert.throws(()=>catalog({name:'弧形刀刃'}),/未知操作/)
   const help=catalog({name:'curve'}).text
   assert.match(help,/fit（默认）和 sample 只读，page 从 0 起，每页 8 盒或 32 个参考点/)
@@ -177,7 +179,7 @@ test('注册查询、只读采样分页、模式参数与退化轮廓验证',()=
   assert.match(catalog({search:'曲线'}).text,/curve/)
   assert.match(catalog({name:'curve'}).text,/helix/)
   const spec={op:'sample',mode:'helix',start:[0,0,0],end:[0,8,0],turns:1,radius:2}
-  const first=JSON.parse(curve(spec).text),second=JSON.parse(curve({...spec,page:1}).text)
+  const first=curve(spec).data,second=curve({...spec,page:1}).data
   assert.deepEqual(first.points[0],[2,0,0])
   assert.notDeepEqual(first.points[0],second.points[0])
   assert.throws(()=>curve({...spec,page:100}),/page 超出范围 0–4/)

@@ -1,5 +1,6 @@
 import {curvesSchema, solveCurve, curveSample, curveHint} from './curve.js'
 import {inspectContacts} from './audit.js'
+import {cell,info} from './results.js'
 
 const directions = ['north', 'east', 'south', 'west', 'up', 'down'];
 const string = { type: 'string', minLength: 1 };
@@ -84,7 +85,7 @@ function prepareTexture(spec) {
   }
 }
 
-function unwrap([u, v], [x, y, z]) {
+export function unwrap([u, v], [x, y, z]) {
   const right = u + z + x;
   const back = right + z;
   const top = v + z;
@@ -96,7 +97,7 @@ function unwrap([u, v], [x, y, z]) {
   };
 }
 
-function planEdit({ groups = [], cubes = [], curves = [], modify = [], texture, uvSize }) {
+export function planEdit({ groups = [], cubes = [], curves = [], modify = [], texture, uvSize }, review = false, fitted = false) {
   check(Array.isArray(curves) && curves.length<=8, 'curves 每批最多 8 条');
   check(groups.length || cubes.length || curves.length || modify.length || texture || uvSize, 'groups、cubes、curves、modify、texture、uvSize 至少一项非空');
   if (uvSize !== undefined) {
@@ -188,7 +189,7 @@ function planEdit({ groups = [], cubes = [], curves = [], modify = [], texture, 
     const size = to.map((v, axis) => v - from[axis]);
     // GeckoLib box UV floors side lengths: a sub-unit branch loses entire
     // faces. Only round the generated UV footprint, never the geometry.
-    const perFace = expected && (Format.optional_box_uv || !Format.box_uv) && size.some(v=>!Number.isInteger(v));
+    const perFace = expected && (Format.optional_box_uv || !Format.box_uv) && (fitted || size.some(v=>!Number.isInteger(v)));
     const dims = perFace ? size.map(Math.ceil) : size;
     const box = !perFace && (Format.optional_box_uv ? !!Project.box_uv : !!Format.box_uv);
     if (expected && box) check(size.every(v=>v>=1), `${label} 盒式 UV 拟合要求各轴尺寸 ≥ 1，当前 [${size}]`);
@@ -238,10 +239,10 @@ function planEdit({ groups = [], cubes = [], curves = [], modify = [], texture, 
     if (spec.faces) reserve(spec.faces);
     return { spec, data, materials, target, expected };
   }
-  const plans = cubes.map((c, i) => planCube({ ...c }, `cubes[${i}]`));
+  const plans = cubes.map((c, i) => planCube({ ...c }, `cubes[${i}]`,undefined,fitted?c:undefined));
   modify.forEach((c, i) => plans.push(planCube({ ...c }, `modify[${i}]`, resolve(existing, c.uuid || c.name, '方盒'))));
-  let fit;
-  if (curves.length) {
+  let fit, reviewContacts;
+  if (curves.length || review) {
     const results=curves.map(spec=>solveCurve(spec,Format));
     const generated=results.flatMap(result=>result.cubes);
     check(generated.length<=256,'每批最多生成 256 个曲线方盒');
@@ -265,13 +266,20 @@ function planEdit({ groups = [], cubes = [], curves = [], modify = [], texture, 
       }));
       elements.push({...target,type:'cube',name:target?.name ?? spec.name,...data,faces,parent:target?.parent ?? parentOf(spec)});
     }
-    const contacts=inspectContacts(elements,0.01,firstGenerated);
-    const reports=results.map(r=>r.report);
-    const blockers=reports.flatMap(r=>r.blockers.map(reason=>`${r.name}：${reason}`));
-    if(contacts.coplanar) blockers.push(`同向重面 ${contacts.coplanar} 处未确认内藏：${contacts.examples[0]}`);
-    fit={reports,contacts,blockers,generated,unwrapped:plans.slice(first).filter(p=>p.spec.blockout).length};
+    if (review) reviewContacts=inspectContacts(elements,0.01,elements.length-plans.length);
+    if (curves.length) {
+      const contacts=review && !first ? reviewContacts : inspectContacts(elements,0.01,firstGenerated);
+      const reports=results.map(r=>r.report);
+      const blockers=reports.flatMap(r=>r.blockers.map(reason=>`${r.name}：${reason}`));
+      if(contacts.coplanar) blockers.push(`同向重面 ${contacts.coplanar} 处未确认内藏：${contacts.examples[0]}`);
+      fit={reports,contacts,blockers,generated,unwrapped:plans.slice(first).filter(p=>p.spec.blockout).length};
+    }
   }
-  return { plans, parents, groups, texture, targets, fit };
+  const aspects = { elements: [...targets], outliner: !!(groups.length || plans.length > targets.size) };
+  if (groups.length) aspects.groups = [];
+  if (uvSize) aspects.uv_mode = true;
+  if (texture) Object.assign(aspects, { textures: [], bitmap: true });
+  return { plans, parents, groups, texture, targets, fit, aspects, uvSize, reviewContacts };
 }
 
 export function curve({op='fit',page=0,...spec}) {
@@ -287,18 +295,35 @@ export function curve({op='fit',page=0,...spec}) {
   check(start<items.length,`page 超出范围 0–${Math.ceil(items.length/limit)-1}`);
   const summary=fit?{...fit.reports[0],contacts:fit.contacts,unwrapped:fit.unwrapped,blockers:fit.blockers,canCreate:!fit.blockers.length}:{};
   const output={...summary,total:items.length,page,pages:Math.ceil(items.length/limit),[fit?'cubes':'points']:items.slice(start,start+limit)};
-  return {text:JSON.stringify(output)};
+  return info(output);
 }
 
 export function edit(args = {}) {
   check(globalThis.Project && globalThis.Format, '没有打开的工程或缺少工程格式');
   check(!Undo.current_save, '编辑器有未完成的修改');
-  const { plans, parents, groups, texture, targets, fit } = planEdit(args);
-  if(fit?.blockers.length) throw Error(`曲线未提交：${fit.blockers.join('；')}`);
-  const aspects = { elements: [...targets], outliner: !!(groups.length || plans.length > targets.size) };
-  if (groups.length) aspects.groups = [];
-  if (args.uvSize) aspects.uv_mode = true;
-  if (texture) Object.assign(aspects, { textures: [], bitmap: true });
+  const plan = planEdit(args);
+  if(plan.fit?.blockers.length) throw Error(`曲线未提交：${plan.fit.blockers.join('；')}`);
+  Undo.initEdit(plan.aspects);
+  try {
+    const result = writeEdit(plan);
+    Undo.finishEdit('Blockbench-new: 编辑模型');
+    return result;
+  } catch (error) {
+    try { Undo.cancelEdit(true); } catch (rollback) { throw new Error(`${error.message}，回滚失败：${rollback.message}`); }
+    throw error;
+  }
+}
+
+// 只在调用方已经开启的同一条 Undo 记录中写入，便于几何与动作共同提交。
+export function writeEdit(args) {
+  const { plans, parents, groups, texture, targets, fit, aspects } = args;
+  const changes = [];
+  let changeCount = 0;
+  const compare = (target, field, before, after) => {
+    if (JSON.stringify(before)===JSON.stringify(after)) return;
+    changeCount++;
+    if (changes.length<4) changes.push({name:target.name,uuid:target.uuid,field,before,after});
+  };
   const created = new Map();
   function mount(item, spec, list) {
     list.push(item);
@@ -307,8 +332,7 @@ export function edit(args = {}) {
     item.init();
     created.set(spec, item);
   }
-  Undo.initEdit(aspects);
-  try {
+  {
     if (args.uvSize) [Project.texture_width, Project.texture_height] = args.uvSize;
     if (texture) {
       const t = new Texture({ name: texture.name });
@@ -323,15 +347,25 @@ export function edit(args = {}) {
     for (const g of groups) mount(new Group({ name: g.name, origin: g.origin, rotation:g.rotation }), g, aspects.groups);
     for (const { spec, data, materials, target, expected } of plans) {
       const cube = target ?? new Cube({ name: spec.name, ...data, autouv: 0 });
-      if (target) Object.assign(cube, data);
+      if (target) {
+        for (const [key,value] of Object.entries(data)) compare(cube,key,cube[key],value);
+        Object.assign(cube, data);
+      }
       for (const key of directions) {
         const f = spec.faces?.[key];
+        if (target && f) for (const field of ['uv','rotation']) {
+          if (f[field]!==undefined) compare(cube,`${key}.${field}`,cube.faces[key][field],f[field]);
+        }
         if (f) {
           if (f.uv !== undefined) cube.faces[key].uv = [...f.uv];
           if (f.rotation !== undefined) cube.faces[key].rotation = f.rotation;
         }
         const material = materials[key];
-        if (material) cube.faces[key].texture = (created.get(material) ?? material).uuid;
+        if (material) {
+          const id = (created.get(material) ?? material).uuid;
+          if (target) compare(cube,`${key}.texture`,cube.faces[key].texture,id);
+          cube.faces[key].texture = id;
+        }
       }
       if (!target) mount(cube, spec, aspects.elements);
       if (expected) for (const key of ['from','to','origin','rotation']) {
@@ -351,9 +385,13 @@ export function edit(args = {}) {
       t.updateChangesAfterEdit();
     }
     globalThis.Canvas?.updateView({ elements: aspects.elements, element_aspects: { transform: true, geometry: true, uv: true, faces: true }, outliner: aspects.outliner });
-    Undo.finishEdit('Blockbench-new: 编辑模型');
     const unwrapped = plans.filter(p => p.spec.blockout).length;
-    let text=`新增 ${groups.length} 个分组、${plans.length - targets.size} 个方盒、${texture ? 1 : 0} 张纹理，修改 ${targets.size} 个方盒。` + (unwrapped ? `UV 空间不足，${unwrapped} 个白模未展开。` : '');
+    const added = {groups:groups.length,cubes:plans.length-targets.size,textures:texture?1:0};
+    const createdLabels = [added.groups && `${added.groups} 个分组`,added.cubes && `${added.cubes} 个方盒`,texture && `1 张纹理 ${cell(texture.name)}`].filter(Boolean);
+    let text=[createdLabels.length && `新增 ${createdLabels.join('、')}`,targets.size && `修改 ${targets.size} 个方盒`,args.uvSize && `UV ${args.uvSize.join('×')}`].filter(Boolean).join('，')+'。';
+    if (unwrapped) text+=`UV 空间不足，${unwrapped} 个白模未展开。`;
+    for (const c of changes) text+=`\n${cell(c.name)} ${c.field}: ${cell(c.before)} → ${cell(c.after)}`;
+    if (changeCount>changes.length) text+=`\n另 ${changeCount-changes.length} 处变化，bb_inspect 查 elements 或 uv。`;
     if(fit) {
       for(const r of fit.reports) {
         text+=`\n${r.name} · ${r.count}/${r.maxCubes} 盒，`;
@@ -364,9 +402,6 @@ export function edit(args = {}) {
       const c=fit.contacts;
       text+=`\n静态筛查：内藏同向面 ${c.hidden}，待核重面 ${c.coplanar}、近面 ${c.near}、相交候选 ${c.intersections} 对（含搭接）。${c.examples.join('，')}`;
     }
-    return {text};
-  } catch (error) {
-    try { Undo.cancelEdit(true); } catch (rollback) { throw new Error(`${error.message}，回滚失败：${rollback.message}`); }
-    throw error;
+    return {text,data:{added,modified:targets.size,unwrapped,uvSize:args.uvSize,changeCount,changes}};
   }
 }

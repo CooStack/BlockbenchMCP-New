@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import Ajv from 'ajv';
+import * as Three from 'three';
 import { motion, motionHelp, motionSchema } from '../desktop/motion.js';
-import { mappingKey } from '../desktop/first-person.js';
+import { changeMapping, mappingKey } from '../desktop/first-person.js';
 
 function installWorld({ format = 'free', groups = [{ name: 'head', uuid: 'head-1', constructor: { animator: class {} } }], controllers = [], failAt = -1 } = {}) {
   const state = { animations: [], undo: 0, finish: 0, cancel: 0, preview: 0 };
@@ -56,15 +57,22 @@ test('creates a native animation with batch keyframes and informative result', (
 
 test('已绑定工程按本次编辑的时间去重取样，单键修改只回看该键', () => {
   installWorld({ format: 'geckolib_model' });
-  Project[mappingKey] = { right:'head-1' };
+  globalThis.THREE=Three;
+  const root={uuid:'drive',name:'root',origin:[0,0,0]};
+  Group.all[0].parent=root;
+  Object.assign(Project,{format:Format,elements:[],groups:[...Group.all,root,{name:'item',uuid:'item-id',parent:root}]});
+  Project[mappingKey] = { right:{bone:'head-1',grip:[0,0,0]} };
   const keys = [0, 0.1, 0.2, 0.7, 1].map(time => ({time, value:0}));
   const args = {name:'test',tracks:[{...simpleTrack[0],keyframes:keys},{...simpleTrack[0],channel:'position'}]};
-  const { firstPersonPreview } = motion(args);
+  const { firstPersonPreview, text } = motion(args);
+  assert.match(text,/仅回传第一人称.*driver/);
   assert.equal(firstPersonPreview.animation_id, Animation.all[0].uuid);
-  assert.equal(firstPersonPreview.thirdPerson,true);
+  assert.equal(firstPersonPreview.thirdPerson,undefined);
   assert.equal(firstPersonPreview.scanAim,true);
   assert.deepEqual(firstPersonPreview.times, [0,0.2,1]);
+  changeMapping('driver',{driver:{root:'root',grip:'item',liftY:1,liftForward:2,pitch:-60,yaw:0,lateralReach:4,lateralOffset:0,sweep:1,cancelYaw:0,cancelRoll:0,backPitch:0.3,gripBackPitch:0.5}},true);
   const update = motion({animation_id: firstPersonPreview.animation_id, replace:true, tracks:[{...simpleTrack[0],keyframes:[keys[1]]}]});
+  assert.equal(update.firstPersonPreview.thirdPerson,true);
   assert.deepEqual(update.firstPersonPreview.times, [0.1]);
 });
 

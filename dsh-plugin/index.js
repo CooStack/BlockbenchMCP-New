@@ -125,7 +125,7 @@ export function apply(ctx) {
       let manager, workspace
       const lazy = {
         workspace: () => ctx.workingDirectory.host(agent.session) ? undefined : ctx.workingDirectory.get(agent.session),
-        tools: () => manager?.tools() ?? initialTools(),
+        tools: initialTools,
         call(name, args) {
           if (ctx.workingDirectory.host(agent.session)) throw Error('Blockbench 需要本地工作区')
           const next = ctx.workingDirectory.get(agent.session)
@@ -133,9 +133,8 @@ export function apply(ctx) {
             manager?.close()
             manager = undefined
             workspace = next
-            bindings.sync()
           }
-          manager ??= createAgent(`dsh:${agent.id}`, workspace, bindings.sync)
+          manager ??= createAgent(`dsh:${agent.id}`, workspace)
           return manager.call(name, args)
         },
       }

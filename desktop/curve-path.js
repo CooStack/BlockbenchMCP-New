@@ -132,22 +132,37 @@ function simplify(samples, { width, endWidth = width, depth, tolerance, maxCubes
   return parts
 }
 
+// 斜平面路径也让厚度垂直于路径平面，避免厚度的棱角伸到弯折外侧。
+function pathNormal(samples, plane) {
+  if (plane !== undefined) return axes[plane]
+  const start = samples[0], t = unit(sub(samples[1], start))
+  for (const p of samples) {
+    const normal = cross(t, sub(p, start))
+    if (length(normal) <= EPS) continue
+    const axis = unit(normal)
+    if (samples.every(q => Math.abs(dot(sub(q, start), axis)) <= EPS)) return axis
+    break
+  }
+}
+
 // X 沿切向、Y 表示宽度、Z 表示厚度。用最小旋转保持截面穿过竖直方向时朝向连续。
-function freeFrame(t, previous, plane) {
+function freeFrame(t, previous, normal, twist=0) {
   let n
   if (previous && dot(previous.t, t) > -1 + EPS) {
     const sum = shift(previous.t, t, 1)
     n = unit(shift(previous.n, sum, -dot(previous.n, t) / (1 + dot(previous.t, t))))
   } else {
-    const reference = plane ?? (Math.abs(t[2]) > 0.99 ? 1 : 2)
-    n = unit(cross(axes[reference], t))
+    const reference = normal ?? axes[Math.abs(t[2]) > 0.99 ? 1 : 2]
+    n = unit(cross(reference, t))
   }
+  const transported=n
+  if(twist) n=shift(n.map(v=>v*Math.cos(twist)),cross(t,n),Math.sin(twist))
   const b = cross(t, n), horizontal = Math.hypot(t[0], t[1])
   // 与 audit 中先 X、再 Y、最后 Z 的旋转顺序一致；万向锁时令 X 为零。
   const x = horizontal < EPS ? 0 : Math.atan2(n[2], b[2])
   const y = Math.atan2(-t[2], horizontal)
   const z = horizontal < EPS ? Math.atan2(-n[0], n[1]) : Math.atan2(t[1], t[0])
-  return { n, binormal: b, rotation: [x, y, z].map(v => v * DEG), order: [0, 1, 2] }
+  return { n, transported, binormal: b, rotation: [x, y, z].map(v => v * DEG), order: [0, 1, 2] }
 }
 
 // 受限格式先交换长轴，再校验剩余旋转角度。
@@ -164,9 +179,8 @@ function limitedFrame(t, rotation, plane) {
   return { n: cross(axes[k], t), binormal: axes[k], rotation: angles, order: [j, i, k] }
 }
 
-function join(left, right, tolerance, warnings, next) {
-  const cosine = dot(left.t, right.t)
-  if (cosine > 1 - Number.EPSILON) return
+function relieve(left, right, tolerance, next) {
+  if (dot(left.t, right.t) > 1 - Number.EPSILON) return
   // 按相邻段实际尺寸，仅对平行且重合的截面侧壁让层。
   const sides = [['n', 'w'], ['binormal', 'h']]
   for (const [axis, size] of sides) {
@@ -180,16 +194,27 @@ function join(left, right, tolerance, warnings, next) {
       right.error += relief
     }
   }
+}
+
+function join(left, right, tolerance, warnings) {
+  const cosine = dot(left.t, right.t), sine = length(cross(left.t, right.t))
   if (cosine < -0.5) warnings.add('路径转角超过 120°，检查接缝尖角和穿插')
-  // 相交截面的外侧延伸约 r*tan(转角/2)，稍微内收以免 90° 时端盖与侧面重合。
-  function overlap(part, adjacent) {
-    const reach = (Math.abs(dot(part.n, adjacent.t)) * part.w + Math.abs(dot(part.binormal, adjacent.t)) * part.h) / 2
-    const ideal = reach / Math.max(EPS, 1 + cosine)
-    if (ideal > part.size / 2) warnings.add('拐角搭接上限为段长的一半；接缝外露时减小截面或加长该段')
-    return Math.min(part.size / 2, ideal * 0.95)
+  if (sine < EPS) return
+  // 截面在弯折平面上的投影半径。两条外沿的交点满足 x*sinθ + r*cosθ = R。
+  function radius(part, adjacent) {
+    return (Math.abs(dot(part.n, adjacent.t)) * part.w + Math.abs(dot(part.binormal, adjacent.t)) * part.h) / (2 * sine)
   }
-  left.after = overlap(left, right)
-  right.before = overlap(right, left)
+  const a = radius(left, right), b = radius(right, left)
+  function overlap(part, own, other) {
+    // 交点退到端盖后方时，宽段停在节点，窄段最多到宽段外角的投影；折返限制尖角长度。
+    let ideal = cosine < 0 ? other : Math.max(0, Math.min(other * sine, (other - own * cosine) / sine))
+    // 只有直角处端盖与侧壁平行，需要让层。
+    if (Math.abs(cosine) < EPS) ideal -= Math.min(0.011, ideal * 0.05, tolerance * 0.1)
+    if (ideal > part.size / 2) warnings.add('拐角搭接上限为段长的一半；接缝外露时减小截面或加长该段')
+    return Math.min(part.size / 2, ideal)
+  }
+  left.after = overlap(left, a, b)
+  right.before = overlap(right, b, a)
 }
 
 function cube({ a, b, t, w, h, before, after, size, rotation, order }) {
@@ -203,6 +228,35 @@ function cube({ a, b, t, w, h, before, after, size, rotation, order }) {
   return { from, to, rotation, origin }
 }
 
+// 变截面开放链。先平行移动未扭转的截面，再叠加绝对扭角，避免扭转随段数累积。
+export function strandBoxes(parts,twist,swings,warnings){
+  let previous
+  for(const [i,part] of parts.entries()){
+    const delta=sub(part.b,part.a),t=unit(delta)
+    const normal=Math.abs(t[2])>0.99?axes[1]:axes[2]
+    const frame=freeFrame(t,previous,normal,twist*part.mid/DEG)
+    Object.assign(part,frame,{t,size:length(delta),before:0,after:0,error:0})
+    previous={t,n:frame.transported}
+    if(!i) continue
+    const left=parts[i-1]
+    if(dot(left.t,t)<-0.5) throw Error(`第 ${i+1} 段折返过急，增加弯道半径或调整截面`)
+    // 自由摆动时直段也会弯曲，等宽相邻面预留让层与转角余量。
+    if(swings[i] || twist){
+      for(const axis of ['w','h']) if(Math.abs(left[axis]-part[axis])<EPS) part[axis]-=Math.min(0.022,part[axis]*0.02)
+    }
+    relieve(left,part,0.25)
+    join(left,part,0.25,warnings)
+    if(swings[i]){
+      const radius=Math.max(Math.hypot(left.w,left.h),Math.hypot(part.w,part.h))/2
+      const pad=radius*Math.tan(swings[i]/(2*DEG))
+      if(pad>Math.min(left.size,part.size)/2) warnings.add('转角余量受段长限制，检查弯折处或减小摆幅')
+      left.after=Math.min(left.size/2,left.after+pad)
+      part.before=Math.min(part.size/2,part.before+pad)
+    }
+  }
+  return parts.map(cube)
+}
+
 export function fitPath(spec, { rotation }) {
   const { width, endWidth = width, depth = width, maxCubes, tolerance } = spec
   if (![width, depth, tolerance].every(v => Number.isFinite(v) && v > 0) || !Number.isFinite(endWidth) || endWidth < 0 ||
@@ -214,15 +268,17 @@ export function fitPath(spec, { rotation }) {
   const parts = spec.mode === 'helix' ? fitHelix(spec) : simplify(samples, spec)
   if (spec.mode === 'helix' && parts.length < Math.abs(spec.turns) * 3) warnings.add('螺旋每圈不足 3 段，环绕形态缺失')
   const plane = [2, 1, 0].find(k => samples.every(p => Math.abs(p[k] - samples[0][k]) < EPS))
+  const normal = rotation === 'free' && parts.length > 1 ? pathNormal(samples, plane) : axes[plane]
   for (const [i, part] of parts.entries()) {
     const delta = sub(part.b, part.a), t = unit(delta)
-    const frame = rotation === 'free' ? freeFrame(t, parts[i - 1], plane) : limitedFrame(t, rotation, plane)
+    const frame = rotation === 'free' ? freeFrame(t, parts[i - 1], normal) : limitedFrame(t, rotation, plane)
     Object.assign(part, { t, size: length(delta), before: 0, after: 0 }, frame)
-    if (i) join(parts[i - 1], part, tolerance, warnings)
+    if (i) relieve(parts[i - 1], part, tolerance)
   }
-  if (parts.length > 2 && length(sub(parts[0].a, parts.at(-1).b)) <= EPS) {
-    join(parts.at(-1), parts[0], tolerance, warnings, parts[1])
-  }
+  // 闭环让层可能改变首段尺寸，全部截面确定后再计算搭接。
+  const closed = parts.length > 2 && length(sub(parts[0].a, parts.at(-1).b)) <= EPS
+  if (closed) relieve(parts.at(-1), parts[0], tolerance, parts[1])
+  for (let i = closed ? 0 : 1; i < parts.length; i++) join(parts.at(i - 1), parts[i], tolerance, warnings)
   const error = Math.max(...parts.map(p => p.error))
   if (error > tolerance + EPS) warnings.add(`路径超出容差，已用 ${parts.length}/${maxCubes} 盒；检查弯折和宽度变化`)
   return { cubes: parts.map(cube), error, warnings: [...warnings], samples: samples.length }

@@ -5,7 +5,7 @@ import {call,catalog} from '../desktop/native.js'
 test('界面快照限当前工程、智能体和对话框',async()=>{
   const node={isConnected:true,tagName:'BUTTON',innerText:'试验',getAttribute(){},matches:()=>false,getClientRects:()=>[{}],getBoundingClientRect:()=>({x:1,y:1,width:2,height:2})}
   Object.assign(globalThis,{Project:{},Dialog:{stack:[]},document:{querySelectorAll:()=>[node]},getComputedStyle:()=>({visibility:'visible'}),window:{}})
-  const {token}=JSON.parse((await call({name:'scan',shared:true},'a')).text)
+  const {token}=(await call({name:'scan',shared:true},'a')).data
   const read=owner=>call({name:'ui',shared:true,args:{op:'read',token,index:0}},owner)
   assert.match((await read('a')).text,/试验/)
   await assert.rejects(read('b'),/token.*重新 scan.*index/)
@@ -35,10 +35,10 @@ test('工具栏滑块按原生编辑顺序变更，下拉框拒绝禁用值',asy
   class BarSelect{options={a:{},b:{condition:false}};get(){return this.value} change(v){this.value=v}}
   Object.assign(globalThis,{NumSlider,BarSelect,Condition:c=>c!==false,MouseEvent:class{},BarItems:{pos:new NumSlider(),axis:new BarSelect()}})
   const set=(id,value)=>call({name:'widget',shared:true,args:{id,value}})
-  assert.equal(JSON.parse((await set('pos',7)).text).value,7)
+  assert.equal((await set('pos',7)).data.value,7)
   assert.deepEqual(events,['before',5])
   await assert.rejects(set('axis','b'),/axis.*value.*仅传 id.*options/)
-  assert.equal(JSON.parse((await set('axis','a')).text).value,'a')
+  assert.equal((await set('axis','a')).data.value,'a')
 })
 
 test('共享界面默认拒绝，显式开启才触发截图和点击',async()=>{
@@ -69,7 +69,7 @@ test('只修改指定面，按实例筛选后清空',async()=>{
   globalThis.Canvas={updateAll(){}}
   const op=args=>call({name:'instances',args})
   await op({faces:['up'],value:'metal'})
-  assert.deepEqual(JSON.parse((await op({filter:'metal'})).text),[['cube','up','metal']])
+  assert.deepEqual((await op({filter:'metal'})).data,[['cube','up','metal']])
   await op({filter:'metal',value:''})
-  assert.equal((await op({filter:'metal'})).text,'[]')
+  assert.deepEqual((await op({filter:'metal'})).data,[])
 })

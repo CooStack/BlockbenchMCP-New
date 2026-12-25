@@ -123,6 +123,26 @@ test('新会话直接展示建模工具，引导和写入限制随作用域释�
   assert.equal(context.tools.check,undefined)
 })
 
+test('DSH 首轮注册完整工具表，关闭未发起调用的会话也释放注册与写入保护', async () => {
+  const {context,tools}=createContext()
+  const agent={ctx:context,session:{},id:'binding-lifecycle'}
+  const handlers=new Map()
+  context.effect=setup=>setup()
+  let dispose
+  apply({
+    inject(){}, agents:{list:()=>[agent]}, workingDirectory:{host:()=>false},
+    effect(setup){dispose=setup()}, on(event,fn){handlers.set(event,fn)},
+  })
+  for(const def of initialTools()) assert.deepEqual(tools.get(def.name).parameters,def.inputSchema)
+  handlers.get('agent/disposed')({agent})
+  assert.equal(tools.size,0)
+  assert.equal(context.tools.check,undefined)
+  handlers.get('agent/created')({agent})
+  assert.equal(tools.size,initialTools().length)
+  await dispose()
+  assert.equal(tools.size,0)
+})
+
 test('each agent receives only its manager tools and its own calls', async () => {
   const first = createContext()
   const second = createContext()
@@ -131,7 +151,7 @@ test('each agent receives only its manager tools and its own calls', async () =>
     tools: () => [{ name: 'bb_project_info', description: 'Read project A', inputSchema: { type: 'object' } }],
     async call(name, args) {
       calls.push(['first', name, args])
-      return { content: [{ type: 'text', text: 'Project A' }] }
+      return { content: [{ type: 'text', text: 'Project A' }], structuredContent:{data:{name:'A'}} }
     },
   }
   const secondManager = {
@@ -146,7 +166,7 @@ test('each agent receives only its manager tools and its own calls', async () =>
   const secondBindings = bindAgentTools(second.context, secondManager, attachments)
 
   const result = await first.tools.get('bb_project_info').execute({ project: 'A' })
-  assert.equal(result[0].text, 'Project A')
+  assert.deepEqual(result,[{type:'text',text:'Project A'}])
   assert.deepEqual(calls, [['first', 'bb_project_info', { project: 'A' }]])
   assert.equal(second.tools.has('bb_project_info'), true)
 

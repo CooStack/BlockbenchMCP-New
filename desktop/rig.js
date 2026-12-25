@@ -1,4 +1,6 @@
-export const rigHelp = `GeckoLib/基岩方盒实体用 bb_edit.groups 建骨骼，bb_inspect(section="groups") 查层级与轴心。此处空查不含普通组，返回 [] 不表示没有组骨骼。
+import {info} from './results.js'
+
+export const rigHelp = `GeckoLib/基岩方盒实体用 bb_edit.groups 建骨骼，bb_inspect(section="groups") 查层级与轴心。此处空查不含普通组，查无记录时仍可能有组骨骼。
 骨架 items：type（armature/bone/locator/ik）、name、parent、origin 或 position；id 按名称或 UUID 修改，父节点在前。bind:[{mesh,armature}]。
 IK 用 type:ik，position 为初始位置。target 为末端组、骨骼或定位器，source 为参与求解的起始祖先骨骼组或骨骼；省略 source 从控制器父级以下开始。pole 指定组、定位器或另一空物体控制弯曲方向；lock_ik_target_rotation 锁定末端朝向。parent、target、source、pole 用空串解除。无 target 的 ik 可作极点。
 用 bb_motion 的 controller 名称或 UUID 写 position 偏移，至少一个位置键才启动 IK。空参数返回 [类型,名称,UUID,父UUID,原点,位置,IK设置?]，IK 设置的引用为 UUID。`;
@@ -143,7 +145,7 @@ export function editRig({items = [], bind = []} = {}) {
   if (!Array.isArray(items) || !Array.isArray(bind)) throw Error('items 和 bind 应为数组');
   if (!items.length && !bind.length) {
     const nodes = Outliner.elements.filter(o => ['armature', 'armature_bone', 'locator', 'null_object'].includes(o.type));
-    return {text: JSON.stringify(nodes.map(describe))};
+    return info(nodes.map(describe));
   }
   if (Undo.current_save) throw Error('请先完成或取消当前编辑');
   const aspects = {elements: [...Outliner.elements], outliner: true};
@@ -188,7 +190,7 @@ export function editRig({items = [], bind = []} = {}) {
     Undo.finishEdit('Build rig');
     Canvas.updateAll();
     if (globalThis.Modes?.animate) Animator.preview();
-    return {text: JSON.stringify(nodes.map(o => [o.name, o.uuid]))};
+    return info(nodes.map(o => [o.name, o.uuid]));
   } catch (error) {
     if (Undo.current_save) Undo.cancelEdit(true);
     throw error;

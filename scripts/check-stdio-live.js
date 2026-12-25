@@ -18,7 +18,7 @@ async function run(tool,args={},error){
   const result=await awaitReceipt((name,input)=>client.callTool({name,arguments:input}),tool,args)
   const text=result.content[0].text
   const image=result.content[1] && Buffer.from(result.content[1].data,'base64')
-  const [,project,revision]=/project=([\w-]+) revision=(\d+)/.exec(text)??[]
+  const {project,revision}=result.structuredContent??{}
   appendFileSync(resolve(root,'calls.jsonl'),JSON.stringify({tool,args,text,isError:result.isError,sha256:image && hash(image)})+'\n')
   console.log(tool,revision??'',text.split('\n')[0].slice(0,75))
   if(error){assert.ok(result.isError);assert.match(text,error)}
@@ -86,7 +86,7 @@ try{
     assert.equal(r.project,project);assert.equal(r.revision,revision)
     return r
   }
-  const inspect=async section=>(await read('bb_inspect',{section})).text.split('\nproject=')[0]
+  const inspect=async section=>(await read('bb_inspect',{section})).status.data.items
   const write=async(tool,args)=>{
     const r=await run(tool,{project,revision,...args})
     assert.equal(r.project,project);assert.equal(+r.revision,+revision+1)
@@ -100,7 +100,7 @@ try{
   await run('bb_inspect')
   await read('bb_attach')
   const elements=await inspect('elements')
-  const uuid=/leaf_R ([\w-]+)/.exec(elements)[1]
+  const uuid=elements.find(e=>e.name==='leaf_R').uuid
   const uv=await inspect('uv')
   const initial=await save('initial.bbmodel')
   assert.match((await read('bb_audit')).text,/重合面 [1-9]/)
@@ -111,15 +111,18 @@ try{
   assert.equal(preview.toString('ascii',1,4),'PNG')
   writeFileSync(resolve(root,'sidebar.png'),preview)
   assert.match((await read('bb_audit')).text,/重合面 0/)
-  assert.equal(await inspect('uv'),uv)
+  assert.deepEqual(await inspect('uv'),uv)
   const moved=await save('moved.bbmodel')
   const target=initial.elements.find(item=>item.uuid===uuid)
   Object.assign(target,{from:[0,10,-1.8],to:[5,12,1.8]})
   assert.deepEqual(moved,initial)
-  assert.match(await inspect('elements'),/leaf_R .*parent=body pivot=1,1,1 rot=0,0,0 0,10,-1.8 → 5,12,1.8/)
+  const {parent,origin,rotation,from,to}=(await inspect('elements')).find(e=>e.uuid===uuid)
+  assert.deepEqual([parent,origin,rotation,from,to],['body',[1,1,1],[0,0,0],[0,10,-1.8],[5,12,1.8]])
   await edit({uuid,uv:[1,1,4,4]})
   await edit({uuid,faces:{north:{uv:[2,2,6,5]}}})
-  assert.match(await inspect('uv'),/north=2,2,6,5 east=1,1,4,4/)
+  const {faces}=(await inspect('uv')).find(e=>e.uuid===uuid)
+  assert.deepEqual(faces.find(f=>f.side==='north').uv,[2,2,6,5])
+  assert.deepEqual(faces.find(f=>f.side==='east').uv,[1,1,4,4])
   await edit({uuid,rotation:[0,15,0]})
   await edit({name:'leaf_R',origin:[0,11,0]})
   await write('bb_edit',{groups:null,cubes:null,texture:null,preview:null,modify:[{uuid,name:null,origin:null,rotation:null,from:null,to:null,uv:null,faces:null,texture:'tiles'}]})
@@ -143,7 +146,8 @@ try{
   await run('bb_catalog',{name:'bounds'})
   await run('bb_edit',{project,revision:'0',modify:[{uuid,rotation:[0,80,0]}]},/版本冲突/)
   await read('bb_audit');await read('bb_render');await read('bb_inspect')
-  assert.match(await inspect('elements'),/leaf_R .*pivot=0,11,0 rot=0,15,0/)
+  const leaf=(await inspect('elements')).find(e=>e.uuid===uuid)
+  assert.deepEqual([leaf.origin,leaf.rotation],[[0,11,0],[0,15,0]])
   for(const key of ['groups','outliner','elements','resolution','textures','animations']) assert.deepEqual(after[key],before[key],key)
   assert.equal(hash(second),hash(image))
   console.log('PASS',hash(image))

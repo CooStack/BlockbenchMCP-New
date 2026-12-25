@@ -1,9 +1,9 @@
 import { applyConstraints, constraintScope } from './constraints.js'
 
 // Blockbench 在离屏求值时也会创建空轨道和 pre_rotation。采样结束后恢复原对象及姿态。
-export function preservePose(clip) {
+export function preservePose(...clips) {
   const time = Timeline.time
-  const tracks = { ...clip.animators }
+  const snapshots = [...new Set(clips.filter(Boolean))].map(item => [item, { ...item.animators }])
   const restore = []
   for (const node of [...Group.all, ...Project.elements]) {
     const mesh = node.mesh
@@ -21,8 +21,10 @@ export function preservePose(clip) {
   }
   return () => {
     Timeline.time = time
-    for (const key of Object.keys(clip.animators)) if (!Object.hasOwn(tracks, key)) delete clip.animators[key]
-    Object.assign(clip.animators, tracks)
+    for (const [item, tracks] of snapshots) {
+      for (const key of Object.keys(item.animators)) if (!Object.hasOwn(tracks, key)) delete item.animators[key]
+      Object.assign(item.animators, tracks)
+    }
     for (const reset of restore) reset()
     Canvas.scene.updateMatrixWorld(true)
   }
@@ -35,7 +37,8 @@ export function evaluatePose(clip, time, ikTracks = []) {
   try {
     if (Project.elements.some(node => node.ik_target)) Animation.selected = clip
     Animator.showDefaultPose(true)
-    Animator.stackAnimations([clip], false, {}, { effects: false })
+    // 专用动画缺少另一侧片段时，仅显示受约束的绑定姿态。
+    if (clip) Animator.stackAnimations([clip], false, {}, { effects: false })
     // 仅在按时间递增烘焙时展开原生 IK 欧拉角。限位、比例复制及后续传动必须读取同一连续角，
     // 不能对已经倍率放大的结果再取最短弧，否则会吞掉有意的多圈旋转。
     for (const track of ikTracks) {

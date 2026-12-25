@@ -137,7 +137,8 @@ test('独立桌面构建在无外部客户端的运行环境批量创建、重�
   const args={mode:'profile',name:'tip',offset:4,outline:[[0,0],[8,0],[10,2],[8,4],[0,4]]}
   const query=await run('call',{name:'curve',project:first.project,args})
   assert.equal(query.revision,'2',query.text)
-  assert.equal(JSON.parse(query.text).count,2)
+  assert.equal(query.data.count,2)
+  assert.match(query.text,/canCreate=true.*方盒 2/)
   assert.equal(state.elements.length,20)
   const stale=await run('call',{name:'curve',project:first.project,args:{...args,op:'create'},revision:'1'})
   assert.match(stale.text,/版本冲突/)
@@ -177,10 +178,13 @@ test('长名称分页可直接解析，宿主擅自取整则取消提交',async(
   const name='a'.repeat(128)
   edit({groups:[{name}],texture:{name,width:256,height:256,fill:'#fffabc'},uvSize:[256,256]})
   const args={...tip,name,group:name,texture:name,axisOnly:true}
-  const out=await call({name:'curve',args})
+  const out=await call({name:'curve',args,raw:true})
   assert.ok(out.text.length>3200)
   assert.equal(JSON.parse(out.text).cubes.length,8)
-  assert.ok(JSON.parse((await call({name:'curve',args:{...args,page:1}})).text).cubes.length)
+  const compact=await call({name:'curve',args})
+  assert.deepEqual(JSON.parse(JSON.stringify(compact.data)),JSON.parse(out.text))
+  assert.match(compact.text,/下一页 page=1/)
+  assert.ok((await call({name:'curve',args:{...args,page:1}})).data.cubes.length)
   const init=Cube.prototype.init
   Cube.prototype.init=function(){this.from[0]=Math.round(this.from[0]);return init.call(this)}
   assert.throws(()=>edit({curves:[tip]}),/被当前格式调整/)
@@ -189,7 +193,7 @@ test('长名称分页可直接解析，宿主擅自取整则取消提交',async(
 
 test('curve 的只读拟合、单次撤销、分组、贴图和独立 UV',()=>{
   const state=createEnvironment()
-  const fit=JSON.parse(curve(tip).text)
+  const fit=curve(tip).data
   assert.equal(fit.canCreate,true)
   assert.equal(fit.contacts.coplanar,0)
   assert.equal(fit.contacts.intersections,1)
@@ -212,7 +216,7 @@ test('已有实体的外露共面、超差和无效规格在撤销前阻止整�
   const solid={name:'block',from:[0,0,-0.5],to:[8,4,0.5]}
   edit({cubes:[solid]})
   const before=structuredClone(state.elements)
-  const result=JSON.parse(curve(tip).text)
+  const result=curve(tip).data
   assert.equal(result.canCreate,false)
   assert.ok(result.contacts.coplanar>0)
   assert.throws(()=>curve({...tip,op:'create'}),/重面/)
@@ -226,7 +230,7 @@ test('隐藏重面不拦截，遮挡物与新增部件在不同骨骼时重新�
   for(const same of [true,false]) {
     createEnvironment()
     edit({groups:[{name:'other'}],cubes:[{name:'outer',from:[-2,-2,-3],to:[13,7,3]},{name:'inside',from:[0,0,-0.5],to:[8,4,0.5]}]})
-    const fit=JSON.parse(curve({...tip,...(!same&&{group:'other'})}).text)
+    const fit=curve({...tip,...(!same&&{group:'other'})}).data
     assert.equal(fit.canCreate,same)
     assert.equal(fit.contacts.hidden>0,same)
   }
@@ -259,6 +263,18 @@ test('creates group, cube and UV-painted texture in one undo transaction', () =>
   assert.equal(state.edits[0].options.elements[0], state.elements[0]);
   assert.equal(state.edits[0].options.groups[0], state.groups[0]);
 });
+
+test('修改回执只列变化的字段，限制示例数量，保留数值和标识符',()=>{
+  createEnvironment()
+  edit({cubes:[{name:'leg',from:[0,0,0],to:[1,1,1],faces:faces()}]})
+  const result=edit({modify:[{name:'leg',from:[0,0,0],to:[1,2.125,1],uv:[1,1,3,3]}]})
+  assert.equal(result.data.changeCount,7)
+  assert.equal(result.data.changes.length,4)
+  assert.equal(result.data.changes[0].uuid,'cube-1')
+  assert.match(result.text,/leg to: \[1,1,1\] → \[1,2.125,1\]/)
+  assert.match(result.text,/另 3 处变化.*bb_inspect/)
+  assert.doesNotMatch(result.text,/leg from:/)
+})
 
 test('逐面修改复用已有纹理，保留省略的字段和其他面', () => {
   const state = createEnvironment();
